@@ -1,0 +1,15 @@
+{
+  "name": "zeestickerPro v3.14 - Kawaii Sticker & Coloring Studio",
+  "short_name": "zeestickerPro",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#fdf7fb",
+  "theme_color": "#8b5cf6",
+  "icons": [
+    {
+      "src": "favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

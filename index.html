@@ -1,0 +1,1753 @@
+<!DOCTYPE html>
+<html lang="th" data-theme="kawaii" data-density="normal" data-card-size="md" data-sidebar-pos="left" style="--base-font-size: 15px; --sidebar-width: 400px;"><head>
+<script data-gemini-client-app-runtime="true" data-bard-client-injected="true">(function() {
+  // Rate limit: cap messages per 1000ms window to avoid freezing parent window on infinite log loops
+  var MAX_MESSAGES_PER_SEC = 100;
+  var windowStart = Date.now();
+  var sentCount = 0;
+  function postToParent(msg) {
+    var now = Date.now();
+    if (now - windowStart >= 1000) {
+      windowStart = now;
+      sentCount = 0;
+    }
+    if (sentCount >= MAX_MESSAGES_PER_SEC) {
+      return;
+    }
+    sentCount++;
+    window.parent.postMessage(msg, '*');
+  }
+
+  // 1. Console & Error Interception
+  var originalConsoleLog = console.log;
+  var originalConsoleWarn = console.warn;
+  var originalConsoleError = console.error;
+
+  function stringifyArg(arg) {
+    if (arg instanceof Error) {
+      return arg.message || String(arg);
+    }
+    if (typeof arg === 'object' && arg !== null) {
+      try {
+        return JSON.stringify(arg);
+      } catch (e) {
+        return '[Circular Object]';
+      }
+    }
+    return String(arg);
+  }
+
+  function stringifyArgs(args) {
+    var parts = [];
+    for (var i = 0; i < args.length; i++) {
+      parts.push(stringifyArg(args[i]));
+    }
+    return parts.join(' ');
+  }
+
+  function getErrorDetails(err) {
+    if (err instanceof Error) {
+      return {
+        message: err.message || String(err),
+        name: err.name || 'Error',
+        stack: err.stack || null
+      };
+    }
+    try {
+      return {
+        message: typeof err === 'string' ? err : JSON.stringify(err),
+        name: 'UnknownErrorType',
+        stack: null
+      };
+    } catch (e) {
+      return {
+        message: String(err),
+        name: 'UnknownErrorType',
+        stack: null
+      };
+    }
+  }
+
+  console.log = function() {
+    var args = Array.prototype.slice.call(arguments);
+    var message = stringifyArgs(args);
+    postToParent({
+      type: 'log',
+      level: 'log',
+      message: message,
+      timestamp: Date.now()
+    });
+    if (originalConsoleLog) {
+      originalConsoleLog.apply(console, args);
+    }
+  };
+
+  console.warn = function() {
+    var args = Array.prototype.slice.call(arguments);
+    var message = stringifyArgs(args);
+    postToParent({
+      type: 'log',
+      level: 'warn',
+      message: message,
+      timestamp: Date.now()
+    });
+    if (originalConsoleWarn) {
+      originalConsoleWarn.apply(console, args);
+    }
+  };
+
+  console.error = function() {
+    var args = Array.prototype.slice.call(arguments);
+    var errArg = null;
+    for (var i = 0; i < args.length; i++) {
+      if (args[i] instanceof Error || (args[i] && typeof args[i] === 'object' && 'stack' in args[i])) {
+        errArg = args[i];
+        break;
+      }
+    }
+    var first = args[0];
+    var details = getErrorDetails(errArg || first);
+    var name = first instanceof Error ? getErrorDetails(first).name : 'ConsoleLoggedError';
+    var message = args.length > 1 ? stringifyArgs(args) : details.message;
+    postToParent({
+      type: 'error',
+      source: 'CONSOLE_ERROR',
+      message: message,
+      name: name,
+      stack: details.stack,
+      timestamp: Date.now()
+    });
+    if (originalConsoleError) {
+      originalConsoleError.apply(console, args);
+    }
+  };
+
+  window.addEventListener('error', function(event) {
+    var details = event.error ? getErrorDetails(event.error) : {
+      message: event.message || 'Script error',
+      name: 'GlobalError',
+      stack: null
+    };
+    postToParent({
+      type: 'error',
+      source: 'global',
+      message: details.message,
+      name: details.name,
+      stack: details.stack,
+      timestamp: Date.now()
+    });
+  });
+
+  window.addEventListener('unhandledrejection', function(event) {
+    var details = getErrorDetails(event.reason);
+    postToParent({
+      type: 'error',
+      source: 'unhandledrejection',
+      message: details.message || 'Unhandled Promise Rejection',
+      name: details.name || 'UnhandledRejection',
+      stack: details.stack,
+      timestamp: Date.now()
+    });
+  });
+
+  // 2. Prevent Scroll Chaining
+(function() {
+  if (window.__GEMINI_SCROLL_CHAINING_GUARD_INSTALLED__) {
+    return;
+  }
+  window.__GEMINI_SCROLL_CHAINING_GUARD_INSTALLED__ = true;
+
+  var SCROLL_KEYS = {
+    'ArrowUp': 1, 'ArrowDown': 1, 'ArrowLeft': 1, 'ArrowRight': 1,
+    ' ': 1, 'Spacebar': 1, 'PageUp': 1, 'PageDown': 1, 'Home': 1, 'End': 1
+  };
+  var HORIZONTAL_KEYS = { 'ArrowLeft': 1, 'ArrowRight': 1 };
+  var SPACE_KEYS = { ' ': 1, 'Spacebar': 1 };
+  var INTERACTIVE_SPACE_SELECTOR =
+    "button, a, summary, [role='button'], [role='checkbox'], [role='tab'], [role='switch'], [role='menuitem'], [role='option'], [role='radio'], [role='slider']";
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    var tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+      tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  function isInteractiveSpaceTarget(target) {
+    if (!target) return false;
+    var tagName = target.tagName;
+    if (tagName === 'BUTTON' || tagName === 'A' || tagName === 'SUMMARY') {
+      return true;
+    }
+    return typeof target.closest === 'function' && Boolean(target.closest(INTERACTIVE_SPACE_SELECTOR));
+  }
+
+  function canScroll(node, horizontal) {
+    var overflows = horizontal ? node.scrollWidth > node.clientWidth
+                               : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    var style = window.getComputedStyle(node);
+    var overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  function hasScrollableAncestor(target, horizontal) {
+    var node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    var scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS[event.key]) return;
+    if (event.defaultPrevented) return;
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+    if (isTextEntryTarget(event.target)) return;
+    if (SPACE_KEYS[event.key] && isInteractiveSpaceTarget(event.target)) return;
+
+    var horizontal = !!HORIZONTAL_KEYS[event.key];
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(event.target, horizontal)) return;
+
+    event.preventDefault();
+  }, { passive: false });
+})();
+})();</script>
+<script data-bard-client-injected="true">(function() {
+  if (typeof document === 'undefined' || typeof window === 'undefined') {
+    return;
+  }
+  var SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+  var PROTOCOL_RELATIVE_RE = /^\/\/[^/\s\\]/;
+
+  function postBlocked(href) {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage(
+        {
+          type: 'blockedRelativeNavigation',
+          href: typeof href === 'string' ? href.slice(0, 200) : ''
+        },
+        '*'
+      );
+    }
+  }
+
+  function parseHttpUrl(raw) {
+    try {
+      var parsed = new URL(raw);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed;
+      }
+    } catch (err) {}
+    return null;
+  }
+
+  // SafeContentFrame runs on protocol 'blob:' with origin 'https://<hash>.scf.usercontent.goog'
+  // (or on 'https:' under unsafeDocumentWrite), so compare origin regardless of loc.protocol.
+  function isSameSandboxOriginHttpUrl(parsed) {
+    var loc = window.location;
+    return Boolean(loc && loc.origin && loc.origin !== 'null' && parsed.origin === loc.origin);
+  }
+
+  function isSameDocumentHashUrl(parsed) {
+    var loc = window.location;
+    if (!loc || !parsed.hash) {
+      return false;
+    }
+    return (
+      parsed.protocol === loc.protocol &&
+      parsed.origin === loc.origin &&
+      parsed.pathname === loc.pathname &&
+      parsed.search === loc.search
+    );
+  }
+
+  // Action-less forms and href="" resolve to the current blob: URL (plus a query string for GET),
+  // which cannot be re-fetched and lands on an error page instead of reloading the preview.
+  function isCurrentBlobDocumentUrl(parsed) {
+    var loc = window.location;
+    if (!loc || loc.protocol !== 'blob:' || parsed.protocol !== 'blob:') {
+      return false;
+    }
+    var currentHref = typeof loc.href === 'string' ? loc.href : '';
+    return parsed.href.split(/[?#]/)[0] === currentHref.split(/[?#]/)[0];
+  }
+
+  function getExternalBaseUrl() {
+    var baseEl = document.querySelector('base[href]');
+    if (!baseEl) {
+      return null;
+    }
+    var rawBase = (baseEl.getAttribute('href') || '').trim();
+    if (!rawBase) {
+      return null;
+    }
+    var candidate = PROTOCOL_RELATIVE_RE.test(rawBase) ? 'https:' + rawBase : rawBase;
+    var parsed = parseHttpUrl(candidate);
+    if (!parsed || isSameSandboxOriginHttpUrl(parsed)) {
+      return null;
+    }
+    return parsed;
+  }
+
+  function getTargetElement(target) {
+    if (!target) {
+      return null;
+    }
+    return target.nodeType === 1 ? target : target.parentElement || null;
+  }
+
+  function isPrimaryUnmodifiedClick(event) {
+    return (
+      (typeof event.button !== 'number' || event.button === 0) &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.shiftKey &&
+      !event.altKey
+    );
+  }
+
+  function openExternalUrl(url) {
+    if (typeof window.open === 'function') {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
+  }
+
+  function handleExternalOrSameOriginHttp(event, rawHref, parsed, targetAttr, forceOpenInNewTab) {
+    if (isSameDocumentHashUrl(parsed)) {
+      return;
+    }
+    if (isSameSandboxOriginHttpUrl(parsed)) {
+      event.preventDefault();
+      postBlocked(rawHref);
+      return;
+    }
+    if ((forceOpenInNewTab || targetAttr !== '_blank') && isPrimaryUnmodifiedClick(event)) {
+      event.preventDefault();
+      openExternalUrl(parsed.href);
+    }
+  }
+
+  // Bubble phase on window so guest SPA routers and document click listeners that call
+  // event.preventDefault() run before this fallback intercepts the navigation.
+  window.addEventListener('click', function(event) {
+    if (event.defaultPrevented) {
+      return;
+    }
+    var element = getTargetElement(event.target);
+    if (!element || typeof element.closest !== 'function') {
+      return;
+    }
+    var anchor = element.closest('a[href], area[href]');
+    if (!anchor || anchor.hasAttribute('download')) {
+      return;
+    }
+    var rawHref = (anchor.getAttribute('href') || '').trim();
+    // Empty href="" is a cross-document navigation to the current document (or <base href>), so it
+    // falls through to the external-base / blocked handling below instead of returning early.
+    if (rawHref.charAt(0) === '#') {
+      return;
+    }
+    var targetAttr = (anchor.getAttribute('target') || '').trim().toLowerCase();
+    var isBlob = Boolean(window.location && window.location.protocol === 'blob:');
+
+    if (PROTOCOL_RELATIVE_RE.test(rawHref)) {
+      var protoUrl = parseHttpUrl('https:' + rawHref);
+      if (protoUrl) {
+        handleExternalOrSameOriginHttp(event, rawHref, protoUrl, targetAttr, isBlob);
+      }
+      return;
+    }
+
+    if (SCHEME_RE.test(rawHref)) {
+      var scheme = rawHref.slice(0, rawHref.indexOf(':') + 1).toLowerCase();
+      if (scheme === 'file:') {
+        event.preventDefault();
+        postBlocked(rawHref);
+        return;
+      }
+      if (scheme !== 'http:' && scheme !== 'https:') {
+        return;
+      }
+      var httpUrl = parseHttpUrl(rawHref);
+      if (httpUrl) {
+        handleExternalOrSameOriginHttp(event, rawHref, httpUrl, targetAttr, false);
+      }
+      return;
+    }
+
+    var externalBase = getExternalBaseUrl();
+    if (externalBase) {
+      try {
+        var resolvedExternal = new URL(rawHref, externalBase.href);
+        if (resolvedExternal.protocol === 'http:' || resolvedExternal.protocol === 'https:') {
+          if (targetAttr !== '_blank' && isPrimaryUnmodifiedClick(event)) {
+            event.preventDefault();
+            openExternalUrl(resolvedExternal.href);
+          }
+          return;
+        }
+      } catch (err) {}
+    }
+
+    event.preventDefault();
+    postBlocked(rawHref);
+  });
+
+  // Bubble-phase submit fallback so relative/same-origin/actionless <form> submissions are blocked
+  // on browsers without Navigation API and on target="_blank" forms while preserving SPA onSubmit
+  // handlers that call event.preventDefault() and in-document method="dialog" forms.
+  window.addEventListener('submit', function(event) {
+    if (event.defaultPrevented) {
+      return;
+    }
+    var element = getTargetElement(event.target);
+    if (!element) {
+      return;
+    }
+    var form =
+      element.tagName && element.tagName.toUpperCase() === 'FORM'
+        ? element
+        : typeof element.closest === 'function'
+          ? element.closest('form')
+          : null;
+    if (!form || typeof form.getAttribute !== 'function') {
+      return;
+    }
+    var submitter = event.submitter;
+    var hasSubmitterMethod = Boolean(
+      submitter && typeof submitter.hasAttribute === 'function' && submitter.hasAttribute('formmethod')
+    );
+    var method = (
+      (hasSubmitterMethod ? submitter.getAttribute('formmethod') : form.getAttribute('method')) || ''
+    )
+      .trim()
+      .toLowerCase();
+    if (method === 'dialog') {
+      return;
+    }
+    var hasSubmitterAction = Boolean(
+      submitter && typeof submitter.hasAttribute === 'function' && submitter.hasAttribute('formaction')
+    );
+    var rawAction = (
+      (hasSubmitterAction ? submitter.getAttribute('formaction') : form.getAttribute('action')) || ''
+    ).trim();
+
+    if (PROTOCOL_RELATIVE_RE.test(rawAction)) {
+      var protoActionUrl = parseHttpUrl('https:' + rawAction);
+      if (protoActionUrl && isSameSandboxOriginHttpUrl(protoActionUrl)) {
+        event.preventDefault();
+        postBlocked(rawAction);
+      }
+      return;
+    }
+
+    if (SCHEME_RE.test(rawAction)) {
+      var actionScheme = rawAction.slice(0, rawAction.indexOf(':') + 1).toLowerCase();
+      if (actionScheme === 'file:') {
+        event.preventDefault();
+        postBlocked(rawAction);
+        return;
+      }
+      if (actionScheme !== 'http:' && actionScheme !== 'https:') {
+        return;
+      }
+      var httpActionUrl = parseHttpUrl(rawAction);
+      if (httpActionUrl && isSameSandboxOriginHttpUrl(httpActionUrl)) {
+        event.preventDefault();
+        postBlocked(rawAction);
+      }
+      return;
+    }
+
+    var externalBase = getExternalBaseUrl();
+    if (externalBase) {
+      try {
+        var resolvedAction = new URL(rawAction, externalBase.href);
+        if (
+          (resolvedAction.protocol === 'http:' || resolvedAction.protocol === 'https:') &&
+          !isSameSandboxOriginHttpUrl(resolvedAction)
+        ) {
+          return;
+        }
+      } catch (err) {}
+    }
+
+    event.preventDefault();
+    postBlocked(rawAction);
+  });
+
+  // Defense-in-depth for cross-document relative navigations that bypass click/submit (for example
+  // programmatic form.submit() or clicks whose propagation was stopped without preventDefault).
+  if (window.navigation && typeof window.navigation.addEventListener === 'function') {
+    window.navigation.addEventListener('navigate', function(event) {
+      if (
+        event.defaultPrevented ||
+        !event.cancelable ||
+        event.hashChange ||
+        event.downloadRequest ||
+        event.navigationType === 'reload'
+      ) {
+        return;
+      }
+      var dest = event.destination;
+      if (!dest || dest.sameDocument) {
+        return;
+      }
+      var destUrl = typeof dest.url === 'string' ? dest.url.trim() : '';
+      var isBlockedDest = false;
+      if (!destUrl || destUrl === 'about:blank' || destUrl === 'about:blank#blocked') {
+        isBlockedDest = true;
+      } else {
+        try {
+          var parsedDest = new URL(destUrl);
+          if (
+            parsedDest.protocol === 'file:' ||
+            ((parsedDest.protocol === 'http:' || parsedDest.protocol === 'https:') &&
+              isSameSandboxOriginHttpUrl(parsedDest)) ||
+            isCurrentBlobDocumentUrl(parsedDest)
+          ) {
+            isBlockedDest = true;
+          }
+        } catch (err) {
+          isBlockedDest = true;
+        }
+      }
+      if (!isBlockedDest) {
+        return;
+      }
+      event.preventDefault();
+      var sourceEl = event.sourceElement;
+      var reportedHref = '';
+      if (sourceEl && typeof sourceEl.getAttribute === 'function') {
+        reportedHref = (
+          sourceEl.getAttribute('formaction') ||
+          sourceEl.getAttribute('href') ||
+          sourceEl.getAttribute('action') ||
+          ''
+        ).trim();
+        if (!reportedHref && sourceEl.form && typeof sourceEl.form.getAttribute === 'function') {
+          reportedHref = (sourceEl.form.getAttribute('action') || '').trim();
+        }
+      }
+      if (
+        !reportedHref &&
+        destUrl &&
+        destUrl.charAt(0) !== ':' &&
+        destUrl.indexOf('blob:') !== 0 &&
+        destUrl !== 'about:blank' &&
+        destUrl !== 'about:blank#blocked'
+      ) {
+        reportedHref = destUrl;
+      }
+      postBlocked(reportedHref);
+    });
+  }
+})();</script>
+<script data-bard-client-injected="true" data-gemini-inline-edit="true">(function() {
+  if (typeof document === 'undefined' || typeof window === 'undefined') {
+    return;
+  }
+  document.addEventListener('input', function(event) {
+    var target = event.target;
+    if (
+      target &&
+      (target.isContentEditable === true ||
+        (typeof target.hasAttribute === 'function' && target.hasAttribute('contenteditable')))
+    ) {
+      if (!document.documentElement) {
+        return;
+      }
+      var clonedDoc = document.cloneNode(true);
+      var injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      for (var i = 0; i < injectedScripts.length; i++) {
+        if (injectedScripts[i].parentNode) {
+          injectedScripts[i].parentNode.removeChild(injectedScripts[i]);
+        }
+      }
+      window.parent.postMessage(
+        {
+          type: 'inlineEdit',
+          html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+        },
+        '*'
+      );
+    }
+  });
+})();</script>
+<script data-bard-client-injected="true">(function() {
+  if (typeof document === 'undefined' || typeof window === 'undefined') {
+    return;
+  }
+  var OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"][aria-expanded="true"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (var cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    var candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (var i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (err) {}
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0;
+  }
+
+  function hasTextSelection() {
+    var selection = typeof window.getSelection === 'function' ? window.getSelection() : null;
+    return Boolean(selection) && !selection.isCollapsed && String(selection.toString()).trim().length > 0;
+  }
+
+  function isPlainEscape(event) {
+    return event.key === 'Escape' &&
+      !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+      !event.isComposing && !event.repeat && event.keyCode !== 229;
+  }
+
+  var blockedOnCapture = false;
+  window.addEventListener('keydown', function(event) {
+    if (event.key === 'Escape') {
+      blockedOnCapture =
+        hasOpenOverlay() || isNonEmptySearchInput(event.target) || hasTextSelection();
+    }
+  }, { capture: true });
+
+  window.addEventListener('keydown', function(event) {
+    if (!isPlainEscape(event) || event.defaultPrevented || blockedOnCapture) {
+      return;
+    }
+    setTimeout(function() {
+      if (event.defaultPrevented) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: 'escapeKey' }, '*');
+      }
+    }, 0);
+  });
+})();</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="zeestickerPro — เว็บแอปสร้างสติกเกอร์ไดคัท ลบพื้นหลัง แยกวัตถุ Smart Vision 2x ใส่ขอบลายคิ้วท์ 6 แบบ และแปลงภาพลายเส้นระบายสีแบบประมวลผลบนเครื่อง 100%">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <title>zeestickerPro v3.14</title>
+  <link rel="stylesheet" href="styles.css">
+<link rel="manifest" href="manifest.webmanifest"></head>
+<body>
+
+  <!-- ========================================================================
+       TOP HEADER BAR
+       ======================================================================== -->
+  <header class="topbar">
+    <div class="brand">
+      <div id="brand-logo-box" class="brand-logo" title="zeestickerPro" style="cursor: pointer;">
+        <svg viewBox="0 0 96 96" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="kawaiiTigerFur" x1="20" y1="22" x2="76" y2="82" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#FFB347"></stop>
+              <stop offset="100%" stop-color="#F97316"></stop>
+            </linearGradient>
+          </defs>
+          <path d="M22 36C14 25 23 13 35 19C41 16 55 16 61 19C73 13 82 25 74 36C80 43 82 52 80 61C77 75 63 83 48 83C33 83 19 75 16 61C14 52 16 43 22 36Z" fill="#FFFFFF"></path>
+          <circle cx="27" cy="28" r="10.5" fill="url(#kawaiiTigerFur)"></circle>
+          <circle cx="27" cy="28" r="5.5" fill="#FFE4E6"></circle>
+          <circle cx="69" cy="28" r="10.5" fill="url(#kawaiiTigerFur)"></circle>
+          <circle cx="69" cy="28" r="5.5" fill="#FFE4E6"></circle>
+          <path d="M20 54C20 35 32 23 48 23C64 23 76 35 76 54C76 70 64 78 48 78C32 78 20 70 20 54Z" fill="url(#kawaiiTigerFur)"></path>
+          <ellipse cx="48" cy="64" rx="14" ry="10.5" fill="#FFF7ED"></ellipse>
+          <path d="M44 25L48 33L52 25" stroke="#3B2314" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"></path>
+          <path d="M36 28L39 34" stroke="#3B2314" stroke-width="2.8" stroke-linecap="round"></path>
+          <path d="M60 28L57 34" stroke="#3B2314" stroke-width="2.8" stroke-linecap="round"></path>
+          <path d="M21 50H27" stroke="#3B2314" stroke-width="3" stroke-linecap="round"></path>
+          <path d="M22 57H28" stroke="#3B2314" stroke-width="3" stroke-linecap="round"></path>
+          <path d="M75 50H69" stroke="#3B2314" stroke-width="3" stroke-linecap="round"></path>
+          <path d="M74 57H68" stroke="#3B2314" stroke-width="3" stroke-linecap="round"></path>
+          <circle cx="37" cy="52" r="5.2" fill="#2A170D"></circle>
+          <circle cx="35.3" cy="50.2" r="1.9" fill="#FFFFFF"></circle>
+          <circle cx="39.3" cy="54.5" r="0.9" fill="#FFFFFF"></circle>
+          <circle cx="59" cy="52" r="5.2" fill="#2A170D"></circle>
+          <circle cx="57.3" cy="50.2" r="1.9" fill="#FFFFFF"></circle>
+          <circle cx="59.3" cy="54.5" r="0.9" fill="#FFFFFF"></circle>
+          <ellipse cx="31.5" cy="59.5" rx="4.4" ry="2.7" fill="#FB7185" fill-opacity="0.7"></ellipse>
+          <ellipse cx="64.5" cy="59.5" rx="4.4" ry="2.7" fill="#FB7185" fill-opacity="0.7"></ellipse>
+          <path d="M45.5 58H50.5L48 60.8L45.5 58Z" fill="#FB7185"></path>
+          <path d="M43.5 63.5Q45.8 66 48 63.5Q50.2 66 52.5 63.5" stroke="#3B2314" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></path>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title">
+        <span id="app-brand-name">zeestickerPro</span>
+        <button type="button" id="app-version-badge" class="brand-badge" title="คลิกดูสรุปการทบทวนอัปเดตเวอร์ชัน">v3.14</button>
+      </div>
+        <div class="brand-sub">🐾 ลบพื้นหลัง • แยกวัตถุ 2x Fit พอดีกรอบ • ขอบลายคิ้วท์ 6 แบบ • โหมดระบายสีขาว-ดำ</div>
+      </div>
+    </div>
+
+    <nav class="nav-tabs" aria-label="มุมมองการทำงาน">
+      <button type="button" class="tab-btn active" data-tab="gallery">
+        <span class="ico">🖼️</span> แกลเลอรีสติกเกอร์ <span id="tab-badge-count" class="tab-pill">0</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="inspector">
+        <span class="ico">🔍</span> ตรวจสอบกรอบตัด (AI Vision)
+      </button>
+      <button type="button" class="tab-btn" data-tab="sheet">
+        <span class="ico">📄</span> จัดหน้า Sticker Sheet
+      </button>
+    </nav>
+
+    <div class="top-actions">
+      <button type="button" id="btn-download-self-html" class="btn btn-outline" title="บันทึกไฟล์แอปนี้ (.html) ลงเครื่อง Windows">
+        <span class="ico">💾</span> บันทึกไฟล์ .html
+      </button>
+      <button type="button" id="btn-open-github-modal" class="btn btn-outline" title="เตรียมชุดไฟล์และคู่มือนำขึ้น GitHub / GitHub Pages">
+        <span class="ico">🐙</span> ขึ้น GitHub
+      </button>
+      <button type="button" id="btn-open-ui-settings" class="btn btn-outline" title="ปรับขนาดตัวอักษร ธีมสี และตำแหน่งเมนู">
+        <span class="ico">⚙️</span> ตั้งค่า UI
+      </button>
+      <button type="button" id="btn-open-chrome-modal" class="btn btn-emerald" title="ดาวน์โหลดแพ็กเกจ Chrome Extension (.zip) &amp; ตัวสร้างไอคอน Desktop ทันที">
+        <span class="ico">🧩</span> โหลด Chrome Extension (.zip)
+      </button>
+      <button type="button" id="btn-export-zip" class="btn btn-primary" disabled="">
+        <span class="ico">📦</span> บันทึก ZIP (<span id="zip-count">0</span>)
+      </button>
+    </div>
+  </header>
+  <div id="busy-bar" class="busy-bar" aria-hidden="true"></div>
+
+  <!-- ========================================================================
+       MAIN BODY: SCROLLABLE SIDEBAR + WORKSPACE
+       ======================================================================== -->
+  <div class="app-body">
+    <!-- LEFT/RIGHT SCROLLABLE SIDEBAR -->
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <span style="font-size:0.82rem; font-weight:800; color:var(--text-muted);"><span class="ico">🎛️</span> เมนูเครื่องมือ (เลื่อนขึ้น-ลงได้)</span>
+        <div style="display:flex; gap:5px;">
+          <button type="button" id="btn-reset-all-settings" class="btn btn-danger-soft btn-xs" title="คืนค่าการตั้งค่าทั้งหมดกลับเป็นค่าเริ่มต้น">
+            <span class="ico">↺</span> คืนค่าเริ่มต้น
+          </button>
+          <button type="button" id="btn-expand-all" class="btn btn-soft btn-xs">เปิดทั้งหมด</button>
+          <button type="button" id="btn-collapse-all" class="btn btn-outline btn-xs">พับทั้งหมด</button>
+        </div>
+      </div>
+
+      <div class="sidebar-scroll" id="sidebar-scroll">
+        <!-- Quick Style Presets -->
+        <div class="sub-box">
+          <div style="font-size:0.8rem; font-weight:800; color:var(--primary);"><span class="ico">⚡</span> สไตล์สำเร็จรูป (คลิกเดียวพร้อมใช้)</div>
+          <div class="preset-grid">
+            <button type="button" class="btn btn-outline btn-sm preset-btn" data-preset="classic"><span class="ico">🤍</span> คลาสสิกขอบขาว</button>
+            <button type="button" class="btn btn-outline btn-sm preset-btn" data-preset="pastel"><span class="ico">🌸</span> พาสเทลคิ้วท์</button>
+            <button type="button" class="btn btn-outline btn-sm preset-btn" data-preset="holo"><span class="ico">✨</span> โฮโลแกรมวิ้ง</button>
+            <button type="button" class="btn btn-outline btn-sm preset-btn" data-preset="coloring"><span class="ico">🖍️</span> สมุดระบายสี (B&amp;W)</button>
+          </div>
+        </div>
+
+        <!-- STEP 1: IMPORT & WHITE BG REMOVAL -->
+        <section class="step-card" data-step="1">
+          <div class="step-header" role="button" tabindex="0" aria-expanded="true">
+            <div class="step-title-group">
+              <span class="step-num">1</span>
+              <span>นำเข้ารูปภาพ &amp; ลบพื้นหลังสีขาว</span>
+            </div>
+            <div class="step-header-actions">
+              <button type="button" class="step-reset-btn" data-reset-step="1" title="คืนค่าขั้นตอนที่ 1">↺</button>
+              <span class="step-chevron">▼</span>
+            </div>
+          </div>
+          <div class="step-body">
+            <input type="file" id="file-input" accept="image/png,image/jpeg,image/webp,image/svg+xml,.png,.jpg,.jpeg,.jfif,.webp,.svg" multiple="" class="hidden">
+            <div id="dropzone" class="dropzone" tabindex="0">
+              <div style="font-weight:800; color:var(--primary); margin-bottom:3px;"><span class="ico">📂</span> คลิกเลือก หรือ ลากวาง 10–50+ ไฟล์</div>
+              <div class="ctrl-hint">รองรับ PNG / JPEG / JFIF / WebP / SVG • ประมวลผลบนเครื่อง 100%</div>
+            </div>
+
+            <button type="button" id="btn-load-demo" class="btn btn-soft btn-sm" style="width:100%;">
+              <span class="ico">🎨</span> ทดลองภาพตัวอย่าง (4 ชิ้นใน 1 ภาพ)
+            </button>
+            <button type="button" id="btn-clear-all" class="btn btn-outline btn-sm hidden" style="width:100%; color:var(--accent);">
+              <span class="ico">🗑️</span> ล้างรูปภาพทั้งหมด
+            </button>
+
+            <div class="ctrl-row" style="margin-top:4px;">
+              <span class="ctrl-label">เปิดลบพื้นหลังสีขาว</span>
+              <label class="switch">
+                <input type="checkbox" id="chk-remove-bg" checked="">
+                <span class="slider-round"></span>
+              </label>
+            </div>
+
+            <div class="seg-group">
+              <button type="button" class="seg-btn active" data-bgmode="flood">จากขอบภาพ (Flood-fill)</button>
+              <button type="button" class="seg-btn" data-bgmode="global">ลบสีขาวทั้งภาพ</button>
+            </div>
+
+            <div class="ctrl-col">
+              <div class="ctrl-row">
+                <span class="ctrl-label">ความไวสีขาว (Tolerance)</span>
+                <span id="val-tolerance" class="val-pill">28</span>
+              </div>
+              <input type="range" id="rng-tolerance" min="0" max="100" value="28">
+            </div>
+
+            <div class="ctrl-col">
+              <div class="ctrl-row">
+                <span class="ctrl-label">ความเนียนขอบ (Edge Smooth)</span>
+                <span id="val-feather" class="val-pill">1.5 px</span>
+              </div>
+              <input type="range" id="rng-feather" min="0" max="4" step="0.5" value="1.5">
+            </div>
+          </div>
+        </section>
+
+        <!-- STEP 2: SMART VISION 2X AUTO-CROP -->
+        <section class="step-card" data-step="2">
+          <div class="step-header" role="button" tabindex="0" aria-expanded="true">
+            <div class="step-title-group">
+              <span class="step-num">2</span>
+              <span>โหมด Crop แยกวัตถุ (Smart Vision 2x)</span>
+            </div>
+            <div class="step-header-actions">
+              <button type="button" class="step-reset-btn" data-reset-step="2" title="คืนค่าขั้นตอนที่ 2">↺</button>
+              <span class="step-chevron">▼</span>
+            </div>
+          </div>
+          <div class="step-body">
+            <div class="ctrl-row">
+              <div>
+                <div class="ctrl-label">แยกวัตถุอัตโนมัติ (1 ภาพ → หลายไฟล์)</div>
+                <div class="ctrl-hint">ตรวจจับและแยกชิ้นงานอัจฉริยะ</div>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="chk-autocrop" checked="">
+                <span class="slider-round"></span>
+              </label>
+            </div>
+
+            <div id="autocrop-options" class="sub-box">
+              <div class="ctrl-col">
+                <div class="ctrl-row">
+                  <span class="ctrl-label">แยกวัตถุชิดกัน (Anti-Touch)</span>
+                  <span id="val-split-touch" class="val-pill">ปานกลาง (2)</span>
+                </div>
+                <input type="range" id="rng-split-touch" min="0" max="4" value="2">
+              </div>
+
+              <div class="ctrl-row">
+                <span class="ctrl-label">รวมชิ้นส่วนย่อยลอย (Smart Satellite)</span>
+                <label class="switch">
+                  <input type="checkbox" id="chk-smart-satellite" checked="">
+                  <span class="slider-round"></span>
+                </label>
+              </div>
+
+              <div class="ctrl-col">
+                <div class="ctrl-row">
+                  <span class="ctrl-label">ระยะดึงชิ้นส่วนย่อย (Gap Merge)</span>
+                  <span id="val-merge-gap" class="val-pill">22 px</span>
+                </div>
+                <input type="range" id="rng-merge-gap" min="0" max="45" value="22">
+              </div>
+
+              <div class="ctrl-col">
+                <div class="ctrl-row">
+                  <span class="ctrl-label">ตัดเงาจาง/คราบ JPEG (Alpha Core)</span>
+                  <span id="val-alpha-core" class="val-pill">45</span>
+                </div>
+                <input type="range" id="rng-alpha-core" min="10" max="120" value="45">
+              </div>
+
+              <div class="ctrl-col">
+                <div class="ctrl-row">
+                  <span class="ctrl-label">กรองเศษจุดเล็ก (Min Size)</span>
+                  <span id="val-min-size" class="val-pill">28 px</span>
+                </div>
+                <input type="range" id="rng-min-size" min="8" max="80" value="28">
+              </div>
+
+              <div class="ctrl-col">
+                <div class="ctrl-row">
+                  <span class="ctrl-label">ระยะเว้นขอบ (Crop Margin)</span>
+                  <span id="val-margin" class="val-pill">10 px</span>
+                </div>
+                <input type="range" id="rng-margin" min="0" max="40" value="10">
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- STEP 3: STICKER BORDER, COLORS & 6 CUTE PATTERNS -->
+        <section class="step-card" data-step="3">
+          <div class="step-header" role="button" tabindex="0" aria-expanded="true">
+            <div class="step-title-group">
+              <span class="step-num">3</span>
+              <span>ขอบสติกเกอร์ สี &amp; ลายคิ้วท์ 6 แบบ</span>
+            </div>
+            <div class="step-header-actions">
+              <button type="button" class="step-reset-btn" data-reset-step="3" title="คืนค่าขั้นตอนที่ 3">↺</button>
+              <span class="step-chevron">▼</span>
+            </div>
+          </div>
+          <div class="step-body">
+            <div class="ctrl-row">
+              <span class="ctrl-label">เปิดเส้นขอบสติกเกอร์ไดคัท</span>
+              <label class="switch">
+                <input type="checkbox" id="chk-stroke" checked="">
+                <span class="slider-round"></span>
+              </label>
+            </div>
+
+            <div id="stroke-options" class="ctrl-col">
+              <div class="ctrl-col">
+                <div class="ctrl-row">
+                  <span class="ctrl-label">ความหนาขอบสติกเกอร์</span>
+                  <span id="val-stroke-width" class="val-pill">16 px</span>
+                </div>
+                <input type="range" id="rng-stroke-width" min="2" max="40" value="16">
+              </div>
+
+              <div class="seg-group">
+                <button type="button" class="seg-btn active" data-strokefill="solid">สีพื้น (Solid)</button>
+                <button type="button" class="seg-btn" data-strokefill="pattern">ลายแพทเทิร์นคิ้วท์ 6 แบบ</button>
+              </div>
+
+              <div class="ctrl-col">
+                <div class="ctrl-row">
+                  <span class="ctrl-label">สีพื้นขอบ (ชุดสี 20 เฉด + เลือกอิสระ)</span>
+                  <input type="color" id="clr-stroke" value="#ffffff" style="width:32px; height:24px; border:none; background:none; cursor:pointer;">
+                </div>
+                <div id="stroke-swatches" class="swatch-grid"><button type="button" class="swatch-btn active" data-hex="#ffffff" style="background:#ffffff;" title="#ffffff"></button><button type="button" class="swatch-btn " data-hex="#fffbeb" style="background:#fffbeb;" title="#fffbeb"></button><button type="button" class="swatch-btn " data-hex="#ffe4e6" style="background:#ffe4e6;" title="#ffe4e6"></button><button type="button" class="swatch-btn " data-hex="#f3e8ff" style="background:#f3e8ff;" title="#f3e8ff"></button><button type="button" class="swatch-btn " data-hex="#e0f2fe" style="background:#e0f2fe;" title="#e0f2fe"></button><button type="button" class="swatch-btn " data-hex="#d1fae5" style="background:#d1fae5;" title="#d1fae5"></button><button type="button" class="swatch-btn " data-hex="#fef08a" style="background:#fef08a;" title="#fef08a"></button><button type="button" class="swatch-btn " data-hex="#ffedd5" style="background:#ffedd5;" title="#ffedd5"></button><button type="button" class="swatch-btn " data-hex="#fbcfe8" style="background:#fbcfe8;" title="#fbcfe8"></button><button type="button" class="swatch-btn " data-hex="#ddd6fe" style="background:#ddd6fe;" title="#ddd6fe"></button><button type="button" class="swatch-btn " data-hex="#f43f5e" style="background:#f43f5e;" title="#f43f5e"></button><button type="button" class="swatch-btn " data-hex="#ec4899" style="background:#ec4899;" title="#ec4899"></button><button type="button" class="swatch-btn " data-hex="#8b5cf6" style="background:#8b5cf6;" title="#8b5cf6"></button><button type="button" class="swatch-btn " data-hex="#3b82f6" style="background:#3b82f6;" title="#3b82f6"></button><button type="button" class="swatch-btn " data-hex="#10b981" style="background:#10b981;" title="#10b981"></button><button type="button" class="swatch-btn " data-hex="#f59e0b" style="background:#f59e0b;" title="#f59e0b"></button><button type="button" class="swatch-btn " data-hex="#f97316" style="background:#f97316;" title="#f97316"></button><button type="button" class="swatch-btn " data-hex="#92400e" style="background:#92400e;" title="#92400e"></button><button type="button" class="swatch-btn " data-hex="#475569" style="background:#475569;" title="#475569"></button><button type="button" class="swatch-btn " data-hex="#1e293b" style="background:#1e293b;" title="#1e293b"></button></div>
+              </div>
+
+              <!-- 6 Cute Patterns -->
+              <div id="stroke-pattern-panel" class="sub-box hidden">
+                <div class="ctrl-label">เลือกลายแพทเทิร์นคิ้วท์ (6 แบบ)</div>
+                <div id="stroke-pattern-grid" class="pattern-grid">
+            <button type="button" class="pattern-btn active" data-pat="dots">
+              <img class="pattern-preview" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAABBUlEQVR4AeyUyw3CMBBErSAQZ1oAaqAD6IWC6AU6oAagBc4IxO9ZseU4thV2yS2RRllm8bxNpGz17vmqTM9XC3Dfn8xtd7Si1vIbAIIfh7N5Xq5W1HgaiAcwLcFxGB692O/62wNe36lzh0q93Bnne4Az/n33gGo+y2aXetlDdcMDJpulGSUgePTq//988wBOTrcrM14vLIhgajx6UjUAhDAtoYgaT6MWQBOWOjsADF856wRRx69J9YoIZV+xThA1XggRA5iW0DCMGo8eNRIDSvsp7IkBTNdFYkBpP4U9MYCvnHUSPwUePeeLAQSwTthXhCJqPHpOKgAhTEsoosYLpQaEYan6AwAA///rMDLzAAAABklEQVQDADf7v9HwhmdyAAAAAElFTkSuQmCC" alt="ลายจุดคิ้วท์">
+              <span>ลายจุดคิ้วท์</span>
+            </button>
+          
+            <button type="button" class="pattern-btn " data-pat="gingham">
+              <img class="pattern-preview" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAAVUlEQVR4AezSsQkAIAwEwBDdQZzBypndR7dwBsEijvAESfeB7x5Cjuid2zw5Y5knKsHDBRCYRCSCArAQ/0W5V/EktSKexF8AET8LvAACkohEUAAWHgAAAP//Za1ovgAAAAZJREFUAwAHp1wpoz6SBgAAAABJRU5ErkJggg==" alt="ตาราง Gingham">
+              <span>ตาราง Gingham</span>
+            </button>
+          
+            <button type="button" class="pattern-btn " data-pat="hearts">
+              <img class="pattern-preview" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAA6UlEQVR4AeyUwQ3CMAxFo1ZFnGEEygxsALtwZRdWQbABM1BGgBsSAlWQb8kirYOA/vaCGsWx4yr/NVbr5NHxSFzH4w8B5fHsbtuDFC6MJdFgMSW6rvfuvisEEsYNtOWIAUjWL4B4R08DSCcjIzpYTE3u24QBDJezytlsnlf2v24MAAIKgTjz9tCKAlAmQFjxtwA8AASetegNWNHwfA8IqxGN6RJdVhsH076lsdJogApp38K+LE5wYjTg0+dMA7Jan6r//TQAN4Co1MMvaT7262vSAEihpQCE9gKPnForAIjFxJFvDQCxmD0BAAD//xrxsQYAAAAGSURBVAMAm6qb0WutZO4AAAAASUVORK5CYII=" alt="หัวใจจิ๋ว">
+              <span>หัวใจจิ๋ว</span>
+            </button>
+          
+            <button type="button" class="pattern-btn " data-pat="stars">
+              <img class="pattern-preview" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAABG0lEQVR4AdSUwQ2CMBSGGwzGxJuOIM7gBhpX8eocXl3F6AbOII6gNxMjQeVreASh1UDLQZJH29fyf/9rWoJXx0+gOn6sgMf+5AVtBSSHWKXnqzPECBD3iYcqCgBu79ujuq13CvdYJ8eYECj5JlEAepORCrIwfcxcfzE1Tf3MFQBWIoIYfQnGg9VMho3bDwBfV6tgm8i3jRrgmZ0cXA83SxXOI63rAqkBwmyvZUvYMkCa0vJVA+C+qmXKVdfYxjWAbWHb/P8AuKSmKr1UwC23nTQnAMI4l18LfXKEVOMEQKTsnL6+R9GYKR1OAO5J9Qhzh8o5J4C2mL9ElCrylG68AHBN8GtJ44sWlpczAGFxz5YRIk7rDEDkW3QOeAMAAP//1POlLQAAAAZJREFUAwB7fbnRkqZAQwAAAABJRU5ErkJggg==" alt="ดาววิ้งๆ">
+              <span>ดาววิ้งๆ</span>
+            </button>
+          
+            <button type="button" class="pattern-btn " data-pat="stripes">
+              <img class="pattern-preview" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAAwklEQVR4AbSVsQ2DMBBFLadJnRUyRHZKmWEySnbIDjACVBQUINA/cUjINvjsO0tfxkJ+73yF7YfPb+FMTbfUDOxnFs/ebeP+frnb87Gt5NPc9m78/oONJLCCw+Yt4SSwaAvACIqnFmEhTarnzAEcxRcJcuGQiQUSuFgghYsEJfBsQSk8S1ADvxTUwk8FGvCkQAseFWjCA4E2/CCwgO8CKzgJLOEkiD1z+IHwlYvvkqD45G2qAUfxUYEWHKcOBJpwCFYAAAD//yYFE10AAAAGSURBVAMAQ2LjOsfP+m4AAAAASUVORK5CYII=" alt="ลายทางแคนดี้">
+              <span>ลายทางแคนดี้</span>
+            </button>
+          
+            <button type="button" class="pattern-btn " data-pat="daisies">
+              <img class="pattern-preview" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAACcklEQVR4AbSUS2gTQRzGv53dzUvx1YIao7FKtQiBVmyjKEaoeFMQRI96EXzVo9KbHgRPSr14EQRBEDyop9JoRaFFkRJiFYVWKalVW6qY1sYm+xpnZmG2IQrdDR1mvnyb7P/7TZadP6FLPAiWePwbYDse1rA9H8DVAMy+UZQu9eHPleco3xlCqTuL+Z5XwEKoD1ANwMh+EuX0dwX2x2nhnfEizDcTwvuVKoD5+gsQ1kQGSeSgNvcLz8UZ+QFasbj1tSSA79Z4+B5gISSRh7a/B2r7PWidtwEKWMNTMB688xXOb5YAOlPm12Ip0Z/ikwtZzh6Nwh3gTJdc40MlQOtIQN2yRpTao52wx3eBlhIwh44BHEAU6Ae3wu+QALCAyNkOWW8PdMF8cg30axv4Iwof3QGtdb38fbHGA/AKBiHJVdy5S+Vbdy3ZsMI1PrUawIqj59IIsd1GTu1E7HIGoSMtiF7YjSowu2+xswYAjUDfl4SaWgulIQo90wTStBpBRy0gaNJ/6uoGWLlvMHpH4EzNwRwowHz2GbTsHci6AFb+Oyr334rQ8o1BGI8+CFjlbk7+n7oAdHJOBsHyOrAzMSu/DwwwX47BeOo2RnVbP7TjXdAP3BTBtGxi/hbrwOwqOODFGCt3J2l9DEWbhRLPs9fZDXYKRdjDkwgMIPEFB6/Y7JKY0pk4U3cqDbHggMjJNmipdayNUJjZi7AGz8DsvQpaTEJZFkLkdDv46ScuK4CGVJBNKwHFbSdOYQ/or80Qw6FQWxqFJUIDir6XnXjWgRVdhc66MWmMQfjD22ViXQCEVUTOpxG7fgihEylEuzPC6+mNEvAXAAD//46uiKEAAAAGSURBVAMAdWAZ4Jleu4AAAAAASUVORK5CYII=" alt="ดอกเดซี่จิ๋ว">
+              <span>ดอกเดซี่จิ๋ว</span>
+            </button>
+          </div>
+                <div class="ctrl-row">
+                  <span class="ctrl-label">สีลายแพทเทิร์น</span>
+                  <input type="color" id="clr-stroke-pattern" value="#f472b6" style="width:32px; height:24px; border:none; background:none; cursor:pointer;">
+                </div>
+                <div class="ctrl-col">
+                  <div class="ctrl-row">
+                    <span class="ctrl-label">ขนาดลายแพทเทิร์น</span>
+                    <span id="val-stroke-pat-scale" class="val-pill">22 px</span>
+                  </div>
+                  <input type="range" id="rng-stroke-pat-scale" min="12" max="48" value="22">
+                </div>
+              </div>
+
+              <!-- Double Border / Kiss-cut -->
+              <div class="sub-box">
+                <div class="ctrl-row">
+                  <span class="ctrl-label">ขอบ 2 ชั้น / รอยปรุตัด (Kiss-Cut)</span>
+                  <label class="switch">
+                    <input type="checkbox" id="chk-double-border">
+                    <span class="slider-round"></span>
+                  </label>
+                </div>
+                <div id="double-border-options" class="ctrl-col hidden">
+                  <div class="ctrl-row">
+                    <span class="ctrl-label">ความหนา &amp; สีขอบนอก</span>
+                    <div style="display:flex; align-items:center; gap:6px;">
+                      <span id="val-double-width" class="val-pill">3 px</span>
+                      <input type="color" id="clr-double" value="#f472b6" style="width:28px; height:22px; border:none; background:none; cursor:pointer;">
+                    </div>
+                  </div>
+                  <input type="range" id="rng-double-width" min="1" max="10" value="3">
+                  <label class="ctrl-row" style="cursor:pointer;">
+                    <span class="ctrl-hint">แสดงเป็นเส้นรอยปรุตัด (- - -)</span>
+                    <input type="checkbox" id="chk-double-dashed" checked="">
+                  </label>
+                </div>
+              </div>
+
+              <!-- Surface Finish -->
+              <div class="ctrl-col">
+                <span class="ctrl-label">เอฟเฟกต์ผิวสติกเกอร์</span>
+                <div class="seg-group cols-3">
+                  <button type="button" class="seg-btn active" data-finish="matte">ปกติ</button>
+                  <button type="button" class="seg-btn" data-finish="holo">โฮโลแกรม</button>
+                  <button type="button" class="seg-btn" data-finish="glitter">กลิตเตอร์</button>
+                </div>
+              </div>
+
+              <div class="ctrl-row">
+                <span class="ctrl-label">เพิ่มเงาด้านหลัง (Drop Shadow)</span>
+                <label class="switch">
+                  <input type="checkbox" id="chk-shadow" checked="">
+                  <span class="slider-round"></span>
+                </label>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- STEP 4: ARTISTIC FILTER & COLORING LINE-ART STUDIO -->
+        <section class="step-card" data-step="4">
+          <div class="step-header" role="button" tabindex="0" aria-expanded="true">
+            <div class="step-title-group">
+              <span class="step-num">4</span>
+              <span>สไตล์ภาพ &amp; โหมดระบายสีขาว-ดำ</span>
+            </div>
+            <div class="step-header-actions">
+              <button type="button" class="step-reset-btn" data-reset-step="4" title="คืนค่าขั้นตอนที่ 4">↺</button>
+              <span class="step-chevron">▼</span>
+            </div>
+          </div>
+          <div class="step-body">
+            <div id="color-filter-wrap" class="ctrl-col">
+              <span class="ctrl-label">ฟิลเตอร์สไตล์ภาพ</span>
+              <select id="sel-filter" class="select">
+                <option value="none">ปกติ (Normal)</option>
+                <option value="pastel">สดใสพาสเทล (Pastel)</option>
+                <option value="retro">เรโทรอุ่นๆ (Retro)</option>
+              </select>
+            </div>
+
+            <!-- Coloring Line-Art Studio -->
+            <div class="sub-box" style="border-color: var(--border-soft);">
+              <div class="ctrl-row">
+                <div>
+                  <div class="ctrl-label"><span class="ico">🖍️</span> เปิดโหมดปรับภาพขาว-ดำสำหรับระบายสี</div>
+                  <div class="ctrl-hint">ดึงเส้นหมึก เพิ่มเส้นหนา ระบายสีง่าย</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="chk-coloring-mode">
+                  <span class="slider-round"></span>
+                </label>
+              </div>
+
+              <div id="coloring-options" class="ctrl-col hidden">
+                <div class="ctrl-col">
+                  <span class="ctrl-label">1. โหมดการดึงเส้น (Extraction Mode)</span>
+                  <select id="sel-line-mode" class="select">
+                    <option value="hybrid">ผสมผสาน (แนะนำ — เส้นชัด + คงเส้นเข้ม)</option>
+                    <option value="outline">เน้นสกัดเส้นขอบ (Outline Only)</option>
+                    <option value="threshold">ดึงเส้นเข้มต้นฉบับ (Threshold B&amp;W)</option>
+                  </select>
+                </div>
+
+                <div class="ctrl-col">
+                  <div class="ctrl-row">
+                    <span class="ctrl-label">2. ความเข้ม / ความละเอียดเส้น</span>
+                    <span id="val-line-strength" class="val-pill">55</span>
+                  </div>
+                  <input type="range" id="rng-line-strength" min="10" max="95" value="55">
+                </div>
+
+                <div class="ctrl-col">
+                  <div class="ctrl-row">
+                    <span class="ctrl-label">3. เพิ่มความหนาของเส้นในภาพ</span>
+                    <span id="val-line-thickness" class="val-pill">+1 px</span>
+                  </div>
+                  <input type="range" id="rng-line-thickness" min="0" max="6" value="1">
+                </div>
+
+                <div class="ctrl-row">
+                  <div>
+                    <div class="ctrl-label">4. ตัดเงาสีเทา (Pure B&amp;W ขาว-ดำล้วน)</div>
+                    <div class="ctrl-hint">บังคับดำสนิท #000000 และขาว #FFFFFF</div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="chk-pure-bw" checked="">
+                    <span class="slider-round"></span>
+                  </label>
+                </div>
+
+                <div class="ctrl-col">
+                  <div class="ctrl-row">
+                    <span class="ctrl-label">5. ลบจุดฝุ่นเล็กๆ (Clean Noise)</span>
+                    <span id="val-line-clean" class="val-pill">1</span>
+                  </div>
+                  <input type="range" id="rng-line-clean" min="0" max="3" value="1">
+                </div>
+
+                <div class="ctrl-col">
+                  <span class="ctrl-label">6. พื้นด้านในภาพ (Interior Fill)</span>
+                  <div class="seg-group">
+                    <button type="button" class="seg-btn active" data-bwfill="white">พื้นขาวล้วน (พร้อมระบาย)</button>
+                    <button type="button" class="seg-btn" data-bwfill="transparent">เฉพาะเส้นดำพื้นโปร่งใส</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- STEP 5: EXPORT SETTINGS & SMART ZIP -->
+        <section class="step-card" data-step="5">
+          <div class="step-header" role="button" tabindex="0" aria-expanded="true">
+            <div class="step-title-group">
+              <span class="step-num">5</span>
+              <span>ขนาดส่งออก &amp; บันทึก ZIP ลง Windows</span>
+            </div>
+            <div class="step-header-actions">
+              <button type="button" class="step-reset-btn" data-reset-step="5" title="คืนค่าขั้นตอนที่ 5">↺</button>
+              <span class="step-chevron">▼</span>
+            </div>
+          </div>
+          <div class="step-body">
+            <div class="ctrl-col">
+              <span class="ctrl-label">ขนาดส่งออกมาตรฐาน (Fit พอดีกรอบคมชัดสูง)</span>
+              <select id="sel-size-mode" class="select">
+                <option value="tight">ขนาดจริงตามวัตถุ (Tight Fit)</option>
+                <option value="300">จัตุรัส 300×300 px (Fit พอดีภาพ)</option>
+                <option value="400">จัตุรัส 400×400 px (Fit พอดีภาพ)</option>
+                <option value="500">จัตุรัส 500×500 px (Fit พอดีภาพ)</option>
+                <option value="square">จัตุรัส HD 1024×1024 px</option>
+                <option value="line">สติกเกอร์ LINE (370×320 px)</option>
+                <option value="custom">กำหนดขนาดเอง (กว้าง × สูง px)</option>
+              </select>
+            </div>
+
+            <div id="custom-size-panel" class="sub-box hidden">
+              <div class="ctrl-label">กำหนดขนาดภาพส่งออกเอง (ไม่แตก คมชัด)</div>
+              <div style="display:grid; grid-template-columns:1fr auto 1fr; align-items:center; gap:6px;">
+                <input type="number" id="inp-custom-w" class="input" min="32" max="4096" value="500" placeholder="กว้าง" title="ความกว้าง (px)">
+                <span style="font-weight:800; color:var(--text-muted);">×</span>
+                <input type="number" id="inp-custom-h" class="input" min="32" max="4096" value="500" placeholder="สูง" title="ความสูง (px)">
+              </div>
+              <div class="ctrl-hint">ปรับสัดส่วน Fit พอดีภาพอัตโนมัติด้วยระบบกรองคมชัดหลายขั้น (High-Quality Smoothing)</div>
+            </div>
+
+            <div class="ctrl-col">
+              <span class="ctrl-label">ชื่อไฟล์ ZIP</span>
+              <input type="text" id="inp-zip-name" class="input" value="Zee_StickerPro_Pack">
+            </div>
+
+            <div class="ctrl-col">
+              <span class="ctrl-label">รูปแบบตั้งชื่อไฟล์รูปด้านใน</span>
+              <select id="sel-naming" class="select">
+                <option value="prefix_num">คำนำหน้า + ตัวเลข (เช่น sticker_01.png)</option>
+                <option value="orig_suffix">ชื่อเดิม + ต่อท้าย (เช่น cat_sticker_01.png)</option>
+                <option value="num_only">ตัวเลขล้วน (เช่น 01.png)</option>
+              </select>
+            </div>
+
+            <div class="ctrl-col">
+              <span class="ctrl-label">คำนำหน้า / ต่อท้าย (Prefix/Suffix)</span>
+              <input type="text" id="inp-prefix" class="input" value="sticker">
+            </div>
+
+            <div class="sub-box">
+              <div style="font-size:0.8rem; font-weight:800;">Smart ZIP Bundle (เลือกรวมในไฟล์ ZIP):</div>
+              <label class="ctrl-row" style="cursor:pointer;">
+                <span class="ctrl-hint">รูปแยกไฟล์ PNG ทั้งหมด (ตามการตั้งค่าปัจจุบัน)</span>
+                <input type="checkbox" id="chk-zip-singles" checked="">
+              </label>
+              <label class="ctrl-row" style="cursor:pointer;">
+                <span class="ctrl-hint">แผ่นจัดหน้าพร้อมพิมพ์ (Sheet PNG)</span>
+                <input type="checkbox" id="chk-zip-sheet">
+              </label>
+              <label class="ctrl-row" style="cursor:pointer;">
+                <span class="ctrl-hint">แถมโฟลเดอร์ลายเส้นระบายสี (Coloring_BW/)</span>
+                <input type="checkbox" id="chk-zip-bw">
+              </label>
+            </div>
+
+            <button type="button" id="btn-export-zip-bottom" class="btn btn-primary" style="width:100%;" disabled="">
+              <span class="ico">💾</span> บันทึกไฟล์ ZIP ลงเครื่อง Windows
+            </button>
+          </div>
+        </section>
+      </div>
+    </aside>
+
+    <!-- ======================================================================
+         MAIN WORKSPACE (GALLERY / INSPECTOR / STICKER SHEET)
+         ====================================================================== -->
+    <main class="workspace" id="workspace">
+      <!-- EMPTY HERO STATE -->
+      <section id="empty-state" class="hero-empty">
+        <div class="hero-mascot">
+          <svg width="86" height="86" viewBox="0 0 96 96" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="heroTigerFur" x1="20" y1="22" x2="76" y2="82" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#FFB347"></stop>
+                <stop offset="100%" stop-color="#F97316"></stop>
+              </linearGradient>
+            </defs>
+            <path d="M15 24L17 29L22 31L17 33L15 38L13 33L8 31L13 29L15 24Z" fill="#FBBF24"></path>
+            <path d="M82 20C80 18 77 18 76 21C75 18 72 18 70 20C68 22 69 25 76 30C83 25 84 22 82 20Z" fill="#FB7185"></path>
+            <path d="M22 36C14 25 23 13 35 19C41 16 55 16 61 19C73 13 82 25 74 36C80 43 82 52 80 61C77 75 63 83 48 83C33 83 19 75 16 61C14 52 16 43 22 36Z" fill="#FFFFFF"></path>
+            <circle cx="27" cy="28" r="10.5" fill="url(#heroTigerFur)"></circle>
+            <circle cx="27" cy="28" r="5.5" fill="#FFE4E6"></circle>
+            <circle cx="69" cy="28" r="10.5" fill="url(#heroTigerFur)"></circle>
+            <circle cx="69" cy="28" r="5.5" fill="#FFE4E6"></circle>
+            <path d="M20 54C20 35 32 23 48 23C64 23 76 35 76 54C76 70 64 78 48 78C32 78 20 70 20 54Z" fill="url(#heroTigerFur)"></path>
+            <ellipse cx="48" cy="64" rx="14" ry="10.5" fill="#FFF7ED"></ellipse>
+            <path d="M44 25L48 33L52 25" stroke="#3B2314" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"></path>
+            <path d="M36 28L39 34" stroke="#3B2314" stroke-width="2.8" stroke-linecap="round"></path>
+            <path d="M60 28L57 34" stroke="#3B2314" stroke-width="2.8" stroke-linecap="round"></path>
+            <path d="M21 50H27" stroke="#3B2314" stroke-width="3" stroke-linecap="round"></path>
+            <path d="M22 57H28" stroke="#3B2314" stroke-width="3" stroke-linecap="round"></path>
+            <path d="M75 50H69" stroke="#3B2314" stroke-width="3" stroke-linecap="round"></path>
+            <path d="M74 57H68" stroke="#3B2314" stroke-width="3" stroke-linecap="round"></path>
+            <circle cx="37" cy="52" r="5.2" fill="#2A170D"></circle>
+            <circle cx="35.3" cy="50.2" r="1.9" fill="#FFFFFF"></circle>
+            <circle cx="39.3" cy="54.5" r="0.9" fill="#FFFFFF"></circle>
+            <circle cx="59" cy="52" r="5.2" fill="#2A170D"></circle>
+            <circle cx="57.3" cy="50.2" r="1.9" fill="#FFFFFF"></circle>
+            <circle cx="59.3" cy="54.5" r="0.9" fill="#FFFFFF"></circle>
+            <ellipse cx="31.5" cy="59.5" rx="4.4" ry="2.7" fill="#FB7185" fill-opacity="0.7"></ellipse>
+            <ellipse cx="64.5" cy="59.5" rx="4.4" ry="2.7" fill="#FB7185" fill-opacity="0.7"></ellipse>
+            <path d="M45.5 58H50.5L48 60.8L45.5 58Z" fill="#FB7185"></path>
+            <path d="M43.5 63.5Q45.8 66 48 63.5Q50.2 66 52.5 63.5" stroke="#3B2314" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></path>
+          </svg>
+        </div>
+        <h1 id="hero-title" style="font-size: 1.48rem; font-weight: 800; margin-bottom: 8px; color: var(--text-main);">ยินดีต้อนรับสู่ zeestickerPro v3.14 ✨</h1>
+        <p style="font-size: 0.94rem; color: var(--text-muted); max-width: 530px; margin-bottom: 16px;">
+          ลากวางรูปภาพ PNG, JPEG, WebP หรือ SVG ทีละ 10–50+ ไฟล์ ลบพื้นหลังสีขาว แยกวัตถุหลายชิ้นอัตโนมัติ ลบหรือคัดแยกชิ้นที่ไม่ต้องการได้ทันที ใส่ขอบสติกเกอร์ลายคิ้วท์ หรือแปลงเป็น <strong>ภาพขาว-ดำเส้นหนาสำหรับระบายสี</strong> แล้วบันทึกเป็น ZIP ลง Windows ทันที
+        </p>
+        <div class="hero-pills">
+          <span class="hero-pill">✨ ลบพื้นหลังอัจฉริยะ</span>
+          <span class="hero-pill">✂️ Smart Vision 2x + วาด Lasso</span>
+          <span class="hero-pill">🌸 ขอบลายคิ้วท์ 6 แบบ</span>
+          <span class="hero-pill">🖍️ ปรับเส้นหนาระบายสี B&amp;W</span>
+        </div>
+        <div style="display:flex; gap:10px; flex-wrap:wrap; justify-content:center; margin-top:4px;">
+          <button type="button" id="btn-hero-upload" class="btn btn-primary"><span class="ico">📂</span> เลือกรูปภาพจากเครื่อง</button>
+          <button type="button" id="btn-hero-demo" class="btn btn-soft"><span class="ico">🎨</span> ลองเล่นด้วยภาพตัวอย่าง (4 ชิ้น)</button>
+        </div>
+      </section>
+
+      <!-- VIEW 1: STICKER GALLERY -->
+      <section id="view-gallery" class="hidden" style="display:flex; flex-direction:column; gap:14px;">
+        <div class="toolbar-card">
+          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+            <div style="font-size:0.9rem; font-weight:700;">
+              อัปโหลด <strong id="stat-sources" style="color:var(--primary);">0</strong> ไฟล์ • แยกได้ทั้งหมด <strong id="stat-items" style="color:var(--accent);">0</strong> ชิ้น
+              <span style="color:var(--text-muted); font-weight:500;">(เลือกบันทึก <span id="stat-selected">0</span> ชิ้น)</span>
+            </div>
+            <span id="mem-monitor-pill" class="val-pill" title="ขนาดแคชสติกเกอร์แบบบีบอัดในหน่วยความจำ (ประหยัด RAM แทนการเก็บ Canvas ดิบ)">🧠 RAM แคช: 0 KB</span>
+            <button type="button" id="btn-free-ram" class="btn btn-outline btn-xs" title="ล้างแคชพื้นหลัง ประวัติย้อนกลับ และคืนหน่วยความจำ GPU/RAM โดยไม่ลบสติกเกอร์">
+              <span class="ico">🧹</span> คืน RAM
+            </button>
+          </div>
+
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <div class="backdrop-bar" title="เปลี่ยนพื้นหลังจำลองการใช้งานจริง">
+              <button type="button" class="backdrop-btn active" data-backdrop="checker">พื้นใส</button>
+              <button type="button" class="backdrop-btn" data-backdrop="paper">กระดาษขาว</button>
+              <button type="button" class="backdrop-btn" data-backdrop="dark">โหมดมืด</button>
+              <button type="button" class="backdrop-btn" data-backdrop="planner">สมุดแพลนเนอร์</button>
+              <button type="button" class="backdrop-btn" data-backdrop="kraft">กล่องคราฟท์</button>
+              <button type="button" class="backdrop-btn" data-backdrop="laptop">ฝาโน้ตบุ๊ก</button>
+            </div>
+            <button type="button" id="btn-undo-delete-item" class="btn btn-soft btn-sm hidden" title="กู้คืนวัตถุที่เพิ่งลบไป">
+              <span class="ico">↩️</span> กู้คืนที่ลบ (<span id="undo-delete-count">0</span>)
+            </button>
+            <button type="button" id="btn-toggle-select-all" class="btn btn-outline btn-sm"><span class="ico">☑️</span> ยกเลิกเลือกทั้งหมด</button>
+          </div>
+        </div>
+
+        <div id="source-filter-bar" class="filter-bar"></div>
+        <div id="sticker-grid" class="sticker-grid"></div>
+      </section>
+
+      <!-- VIEW 2: AI VISION CROP INSPECTOR & MANUAL DRAW -->
+      <section id="view-inspector" class="hidden" style="display:flex; flex-direction:column; gap:14px;">
+        <div class="toolbar-card">
+          <div>
+            <div style="font-weight:800; font-size:0.96rem;"><span class="ico">🔍</span> ตรวจสอบและแก้ไขกรอบตัด (AI Vision 2x + วาดแยกวัตถุเอง)</div>
+            <div id="inspector-report" class="ctrl-hint">เลือกภาพต้นฉบับด้านขวาเพื่อดูกรอบวิเคราะห์หรือวาดกรอบแยกวัตถุด้วยตัวเอง</div>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span class="ctrl-label">ภาพต้นฉบับ:</span>
+            <select id="inspector-source-select" class="select" style="width:auto; min-width:210px;"></select>
+          </div>
+        </div>
+
+        <div class="toolbar-card" style="padding:10px 14px;">
+          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+            <span style="font-size:0.8rem; font-weight:800; color:var(--text-muted); margin-right:4px;">โหมดวาด/แก้ไข:</span>
+            <button type="button" class="btn btn-primary btn-sm draw-tool-btn active" data-drawtool="select"><span class="ico">🖱️</span> เลือก/ปรับกรอบ</button>
+            <button type="button" class="btn btn-outline btn-sm draw-tool-btn" data-drawtool="rect"><span class="ico">⬜</span> วาดกรอบใหม่</button>
+            <button type="button" class="btn btn-outline btn-sm draw-tool-btn" data-drawtool="lasso"><span class="ico">✏️</span> วาดล้อมอิสระ (Lasso)</button>
+          </div>
+
+          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+            <button type="button" id="btn-box-merge" class="btn btn-soft btn-sm"><span class="ico">🔗</span> รวมกรอบ (Merge)</button>
+            <button type="button" id="btn-box-split-v" class="btn btn-outline btn-sm"><span class="ico">✂️</span> แบ่งแนวตั้ง (Split V)</button>
+            <button type="button" id="btn-box-split-h" class="btn btn-outline btn-sm"><span class="ico">✂️</span> แบ่งแนวนอน (Split H)</button>
+            <button type="button" id="btn-box-delete" class="btn btn-danger-soft btn-sm"><span class="ico">🗑️</span> ลบกรอบ</button>
+            <button type="button" id="btn-box-undo" class="btn btn-outline btn-sm"><span class="ico">↩️</span> ย้อนกลับกรอบ</button>
+            <button type="button" id="btn-box-redetect" class="btn btn-outline btn-sm"><span class="ico">🔄</span> รีเซ็ตวิเคราะห์ใหม่</button>
+          </div>
+        </div>
+
+        <div class="inspector-stage">
+          <div id="draw-mode-hint" class="ctrl-hint" style="font-weight:700; color:var(--primary);">
+            โหมดเลือก/ปรับกรอบ: คลิกเลือกกรอบ (กด Shift คลิกหลายกรอบเพื่อรวม) หรือลากมุมกรอบเพื่อย่อ/ขยาย
+          </div>
+          <div class="inspector-canvas-wrap">
+            <canvas id="inspector-canvas"></canvas>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: PRINTABLE STICKER SHEET BUILDER -->
+      <section id="view-sheet" class="hidden">
+        <div class="sheet-layout">
+          <div class="sub-box" style="background:var(--bg-surface); padding:16px;">
+            <div style="font-weight:800; font-size:0.98rem;"><span class="ico">📄</span> ตั้งค่าแผ่นสติกเกอร์พร้อมพิมพ์</div>
+            <div class="ctrl-col">
+              <span class="ctrl-label">ขนาดหน้ากระดาษ</span>
+              <select id="sel-sheet-paper" class="select">
+                <option value="a4">A4 แนวตั้ง (2480×3508 px • 300 DPI)</option>
+                <option value="letter">US Letter (2550×3300 px)</option>
+                <option value="square">จัตุรัส 1:1 (2400×2400 px)</option>
+              </select>
+            </div>
+            <div class="ctrl-col">
+              <span class="ctrl-label">ข้อความหัวกระดาษ (ไม่บังคับ)</span>
+              <input type="text" id="inp-sheet-title" class="input" value="My Cute Sticker Collection">
+            </div>
+            <div class="ctrl-col">
+              <div class="ctrl-row">
+                <span class="ctrl-label">จำนวนคอลัมน์</span>
+                <span id="val-sheet-cols" class="val-pill">3 คอลัมน์</span>
+              </div>
+              <input type="range" id="rng-sheet-cols" min="2" max="6" value="3">
+            </div>
+            <div class="ctrl-col">
+              <div class="ctrl-row">
+                <span class="ctrl-label">ระยะห่างระหว่างชิ้น</span>
+                <span id="val-sheet-gap" class="val-pill">36 px</span>
+              </div>
+              <input type="range" id="rng-sheet-gap" min="10" max="80" value="36">
+            </div>
+
+            <div class="ctrl-col">
+              <span class="ctrl-label">พื้นหลังแผ่นสติกเกอร์</span>
+              <div class="seg-group">
+                <button type="button" class="seg-btn active" data-sheetbg="solid">สีพื้น (20 เฉด)</button>
+                <button type="button" class="seg-btn" data-sheetbg="pattern">ลายคิ้วท์ 6 แบบ</button>
+              </div>
+            </div>
+
+            <div class="ctrl-col">
+              <div class="ctrl-row">
+                <span class="ctrl-label">สีพื้นหลังแผ่น</span>
+                <input type="color" id="clr-sheet-bg" value="#ffffff" style="width:32px; height:24px; border:none; background:none; cursor:pointer;">
+              </div>
+              <div id="sheet-swatches" class="swatch-grid"><button type="button" class="swatch-btn active" data-hex="#ffffff" style="background:#ffffff;" title="#ffffff"></button><button type="button" class="swatch-btn " data-hex="#fffbeb" style="background:#fffbeb;" title="#fffbeb"></button><button type="button" class="swatch-btn " data-hex="#ffe4e6" style="background:#ffe4e6;" title="#ffe4e6"></button><button type="button" class="swatch-btn " data-hex="#f3e8ff" style="background:#f3e8ff;" title="#f3e8ff"></button><button type="button" class="swatch-btn " data-hex="#e0f2fe" style="background:#e0f2fe;" title="#e0f2fe"></button><button type="button" class="swatch-btn " data-hex="#d1fae5" style="background:#d1fae5;" title="#d1fae5"></button><button type="button" class="swatch-btn " data-hex="#fef08a" style="background:#fef08a;" title="#fef08a"></button><button type="button" class="swatch-btn " data-hex="#ffedd5" style="background:#ffedd5;" title="#ffedd5"></button><button type="button" class="swatch-btn " data-hex="#fbcfe8" style="background:#fbcfe8;" title="#fbcfe8"></button><button type="button" class="swatch-btn " data-hex="#ddd6fe" style="background:#ddd6fe;" title="#ddd6fe"></button><button type="button" class="swatch-btn " data-hex="#f43f5e" style="background:#f43f5e;" title="#f43f5e"></button><button type="button" class="swatch-btn " data-hex="#ec4899" style="background:#ec4899;" title="#ec4899"></button><button type="button" class="swatch-btn " data-hex="#8b5cf6" style="background:#8b5cf6;" title="#8b5cf6"></button><button type="button" class="swatch-btn " data-hex="#3b82f6" style="background:#3b82f6;" title="#3b82f6"></button><button type="button" class="swatch-btn " data-hex="#10b981" style="background:#10b981;" title="#10b981"></button><button type="button" class="swatch-btn " data-hex="#f59e0b" style="background:#f59e0b;" title="#f59e0b"></button><button type="button" class="swatch-btn " data-hex="#f97316" style="background:#f97316;" title="#f97316"></button><button type="button" class="swatch-btn " data-hex="#92400e" style="background:#92400e;" title="#92400e"></button><button type="button" class="swatch-btn " data-hex="#475569" style="background:#475569;" title="#475569"></button><button type="button" class="swatch-btn " data-hex="#1e293b" style="background:#1e293b;" title="#1e293b"></button></div>
+            </div>
+
+            <div id="sheet-pattern-panel" class="sub-box hidden">
+              <div id="sheet-pattern-grid" class="pattern-grid">
+            <button type="button" class="pattern-btn active" data-pat="dots">
+              <img class="pattern-preview" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAA+UlEQVR4AeyUQQ6CMBBFS41uYOOOA3j/E3kAdm5wo5HKg1Kg0Iod2Uky6fAn899A0tFm50ernZ8FoKlq9breuiCX8mcAjJvqrkz96IIcTQJxgKadHGPfDI2ar299dwBTP4M9sVqwyRYcwL7//HCArDgGzWO1YJMtOIAuC5UVJyuPBxq1UfkucwDaDpez0mXegXrjXKFRS40ZABOmxZQgR5PEAiAxW+v9AxS3nHVCkPu/SfSLetP47koGMK1pl6I/MRq1QU8GmI27KxkwTPjpTAbE9tO0lgzglrNO/C9AozboyQAM+nUS310iABCmBUSQo01DDJiareVvAAAA///TIXe6AAAABklEQVQDAD7/v9GKh4AkAAAAAElFTkSuQmCC" alt="ลายจุดคิ้วท์">
+              <span>ลายจุดคิ้วท์</span>
+            </button>
+          
+            <button type="button" class="pattern-btn " data-pat="gingham">
+              <img class="pattern-preview" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAAVklEQVR4AeySMQoAIAwDaxedBP//OV8gbi6iPiGU0kFIIVtKmyN6xroW7T6vRSrBwwMQMBERESQADfEtSq2IRVqzmAQzOg3xiJwPwnUmICJIABr+b9EDAAD//0Y71W4AAAAGSURBVAMAZ5VemUaghfUAAAAASUVORK5CYII=" alt="ตาราง Gingham">
+              <span>ตาราง Gingham</span>
+            </button>
+          
+            <button type="button" class="pattern-btn " data-pat="hearts">
+              <img class="pattern-preview" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAA3UlEQVR4AeyUMQ7CMAxFQ5BY6MLWA3D/s3AADlAmlnRB0JIXyVIqGwF1uyCqOrFd5b/EahzHlZ8YVn5+EDCmWxi6VApX+yUxY1AlepyvGdBnS6H2Z2iXJQpQsnkYuj6P/lcBNs1Oqca2UblPEwqwPR4ma2O7n8TfBgqAgEAQ9+weLRNAmYB4xV8C+ACE2WvmCbyi9fo/oK6G6btLdD9dAiZ9S3yhuQEiJH2LGBgz5ga8+53dAG47OxUjri+oG8AJEBUAsfjMbkARyd0WYdoLMzmxRQCIWeLkFwMgZtkTAAD//w3CAqwAAAAGSURBVAMAgNyb0bzJoJIAAAAASUVORK5CYII=" alt="หัวใจจิ๋ว">
+              <span>หัวใจจิ๋ว</span>
+            </button>
+          
+            <button type="button" class="pattern-btn " data-pat="stars">
+              <img class="pattern-preview" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAABCUlEQVR4AdSUPRKCMBBGAyqNNFZyAA/g/U/hATwAVjbQ+EPkIYsYEh2TUMjMQrIJ39vdySbVMz+pmvlxApqyioL+AKiVri7BECtAom/KOh6AaO/Hs7odTkqE8THHGs+SDRkkeaaSfGWNmLW0yK1r35wDgI2IIMZYjPlit5Hpz983AH+bWVAm/L42Aejq2pYqU8v9VqXFutPVAadpAkBUSkLJAHUUz9cEQM1NLZvP3OOaTwCujb7+/wHQpLYso2RAl7tOWhAAYSJv+jvrOa7aq+Z1EwcBKMk4csa67yPWsCAAfWIeYXpo7AsCEKGYiGqj66MAiBrjFogOQFiip2SYZMU3SgYIuWx2wAMAAP//Pj/FVQAAAAZJREFUAwA4irnRq4zSxQAAAABJRU5ErkJggg==" alt="ดาววิ้งๆ">
+              <span>ดาววิ้งๆ</span>
+            </button>
+          
+            <button type="button" class="pattern-btn " data-pat="stripes">
+              <img class="pattern-preview" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAAvElEQVR4AbSVQQ6DIBBFKU266qZ36P2v0gv0AN11oRs1ivkTx8QAysAMyQ8Sw3vDLMBPn1/gLN0QWgb2M4tn77Zxf7/c7fnYVvIp9KObv/9oIwms4LB5SzgJLNoCMILiqUVYSJPrOXMAR/FVglI4ZGKBBC4WSOEiQQ28WFALLxK0wC8FrfBTgQY8K9CCJwWa8EigDT8ILOC7wApOAks4CVLPHH4gfOXiuyYoPnubasBRfFKgBcepI4EmHIIVAAD//y5BWikAAAAGSURBVAMAcmLnnjqPx18AAAAASUVORK5CYII=" alt="ลายทางแคนดี้">
+              <span>ลายทางแคนดี้</span>
+            </button>
+          
+            <button type="button" class="pattern-btn " data-pat="daisies">
+              <img class="pattern-preview" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAACIElEQVR4AbSUvW4TQRCAv9k7kjj/OAEhQIgoULjJIyAaGl6Ah0BIiGegoaGChwgVFTXwBiCqIAUhkCAJwfmzE2PfDrN74RwrKXJnvJ6ZnVvfzrczuh2nIx6OEY+zAap9rD/h91fP7Z0C+J8teh826X3aIltv0vu4Sbb2GypyzgAc5KfrZejen+hru4vfbke/rBkA+O1DSCSPoe/Ar+a+Wd03WFY+jQIQTuu/7UHmQd+i/hGqT60yT0wV3e0Q/zdYGSkAdLPjfZaBbhz7ILqO2A8b/qhntpwUAKlPINMX4m6VBzbfA7dsWTyO4VXAXZmy9XJSABAhWb4IYhI0eW7Oa8TdtRJBen0WNz9B2eEGNoggk3kWYd0ew5TrRJrPJe0gwDYnt+q4azMkS/OkjcXop7fryFQfbK+dW04BQoncpUlkbhzGEoJPxeDhFC6YUerQAG0e4X8coPYJ+19t/EbL7pIWZx4K4C149nU3Bs3WtvHf9yMs+7LzfwB0Tlw8awD/ouphf71yBn7LymGdNwbVVdTfAf8wPoZ2k322DmxPlQG6abW2AEFUX4I2UX1v+iYsoa0uutOhMoBa/16IW4lBgxFdClOu40l1QHJzDgmtQ8MX8wLcM8S9srmBpC62Haml1QE4QSZTECEMkfvgGsG1MoHMjBGGC6aqukW78aEDG8zVa8iYAYN/dboIORQgZJFY70pXLuNuzJI0Foj+Qq0A/AUAAP//XpF7HAAAAAZJREFUAwATtg/gEo/vCgAAAABJRU5ErkJggg==" alt="ดอกเดซี่จิ๋ว">
+              <span>ดอกเดซี่จิ๋ว</span>
+            </button>
+          </div>
+              <div class="ctrl-row">
+                <span class="ctrl-label">สีลายพื้นหลัง</span>
+                <input type="color" id="clr-sheet-pattern" value="#fbcfe8" style="width:32px; height:24px; border:none; background:none; cursor:pointer;">
+              </div>
+              <div class="ctrl-col">
+                <div class="ctrl-row">
+                  <span class="ctrl-label">ขนาดลายพื้นหลัง</span>
+                  <span id="val-sheet-pat-scale" class="val-pill">48 px</span>
+                </div>
+                <input type="range" id="rng-sheet-pat-scale" min="24" max="96" value="48">
+              </div>
+            </div>
+
+            <button type="button" id="btn-download-sheet" class="btn btn-primary" style="width:100%;">
+              <span class="ico">⬇️</span> ดาวน์โหลดแผ่น Sticker Sheet (PNG)
+            </button>
+          </div>
+
+          <div class="sheet-preview-box">
+            <canvas id="sheet-canvas"></canvas>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ========================================================================
+       MODALS: UI SETTINGS, RESET CONFIRM, WELCOME GREETING & VERSION REVIEW
+       ======================================================================== -->
+  <!-- UI Settings Modal -->
+  <div id="ui-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div style="font-weight:800; font-size:1rem;"><span class="ico">⚙️</span> ตั้งค่าหน้าตาและการแสดงผล (UI Settings)</div>
+        <button type="button" id="btn-close-ui" class="btn btn-outline btn-sm"><span class="ico">✕</span></button>
+      </div>
+      <div class="modal-body">
+        <div class="ctrl-col">
+          <span class="ctrl-label">1. ธีมสีหน้าจอ (Color Theme)</span>
+          <div class="seg-group cols-3" id="ui-theme-group">
+            <button type="button" class="seg-btn active" data-uitheme="kawaii">🌸 Kawaii พาสเทล</button>
+            <button type="button" class="seg-btn" data-uitheme="light">☀️ สว่างคลีน</button>
+            <button type="button" class="seg-btn" data-uitheme="dark">🌙 โหมดมืด</button>
+            <button type="button" class="seg-btn" data-uitheme="matcha">🍵 มัทฉะมิ้นท์</button>
+            <button type="button" class="seg-btn" data-uitheme="midnight">🌌 มิดไนท์ม่วง</button>
+          </div>
+        </div>
+
+        <div class="ctrl-col">
+          <span class="ctrl-label">2. ขนาดตัวอักษรทั้งแอป (Font Scale)</span>
+          <div class="seg-group" id="ui-font-group">
+            <button type="button" class="seg-btn" data-uifont="14">ปกติ (14px)</button>
+            <button type="button" class="seg-btn active" data-uifont="15">ใหญ่ +1 เบอร์ (15px)</button>
+            <button type="button" class="seg-btn" data-uifont="16.5">ใหญ่มาก (16.5px)</button>
+            <button type="button" class="seg-btn" data-uifont="18">ใหญ่พิเศษ (18px)</button>
+          </div>
+        </div>
+
+        <div class="ctrl-col">
+          <div class="ctrl-row">
+            <span class="ctrl-label">3. ความกว้างแถบเมนูเครื่องมือ</span>
+            <span id="val-ui-sidebar-w" class="val-pill">400 px</span>
+          </div>
+          <input type="range" id="rng-ui-sidebar-w" min="340" max="500" step="10" value="400">
+        </div>
+
+        <div class="ctrl-col">
+          <span class="ctrl-label">4. ระยะห่างช่องไฟในเมนู (Density)</span>
+          <div class="seg-group cols-3" id="ui-density-group">
+            <button type="button" class="seg-btn" data-uidensity="compact">กะทัดรัด</button>
+            <button type="button" class="seg-btn active" data-uidensity="normal">สมดุล</button>
+            <button type="button" class="seg-btn" data-uidensity="spacious">โปร่งสบาย</button>
+          </div>
+        </div>
+
+        <div class="ctrl-col">
+          <span class="ctrl-label">5. ขนาดการ์ดแสดงตัวอย่างสติกเกอร์</span>
+          <div class="seg-group cols-3" id="ui-card-group">
+            <button type="button" class="seg-btn" data-uicard="sm">เล็ก</button>
+            <button type="button" class="seg-btn active" data-uicard="md">กลาง</button>
+            <button type="button" class="seg-btn" data-uicard="lg">ใหญ่</button>
+          </div>
+        </div>
+
+        <div class="ctrl-col">
+          <span class="ctrl-label">6. ตำแหน่งแถบเมนูเครื่องมือ</span>
+          <div class="seg-group" id="ui-pos-group">
+            <button type="button" class="seg-btn active" data-uipos="left">อยู่ด้านซ้าย (ค่าเริ่มต้น)</button>
+            <button type="button" class="seg-btn" data-uipos="right">อยู่ด้านขวา</button>
+          </div>
+        </div>
+
+        <div class="ctrl-row">
+          <div>
+            <div class="ctrl-label">7. แสดงป้ายแจ้งเตือนมุมขวาล่าง (Toast Popup)</div>
+            <div class="ctrl-hint">ปิดไว้เป็นค่าเริ่มต้นเพื่อให้หน้าจอสะอาดตาเวลารันจริง</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="chk-ui-toast">
+            <span class="slider-round"></span>
+          </label>
+        </div>
+
+        <div class="sub-box">
+          <div class="ctrl-col">
+            <span class="ctrl-label">8. โหมดจัดการหน่วยความจำ (Memory Optimization)</span>
+            <div class="ctrl-hint">ควบคุมความละเอียดสูงสุดของภาพต้นฉบับเมื่อนำเข้าหลายสิบไฟล์ เพื่อลดการใช้ RAM/GPU</div>
+            <div class="seg-group cols-3" id="ui-mem-group">
+              <button type="button" class="seg-btn" data-uimem="eco">ประหยัดสูงสุด (1600px)</button>
+              <button type="button" class="seg-btn active" data-uimem="balanced">สมดุล (2048px)</button>
+              <button type="button" class="seg-btn" data-uimem="hd">คมชัดสูง (3072px)</button>
+            </div>
+          </div>
+          <div class="ctrl-row" style="margin-top:4px;">
+            <span id="ui-mem-detail" class="ctrl-hint">สถานะหน่วยความจำ: พร้อมใช้งาน (โหมดประหยัด Blob-First)</span>
+            <button type="button" id="btn-ui-free-ram" class="btn btn-soft btn-xs"><span class="ico">🧹</span> ล้างแคชคืน RAM</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-reset-ui" class="btn btn-outline">รีเซ็ตค่า UI</button>
+        <button type="button" id="btn-done-ui" class="btn btn-primary">เสร็จสิ้น</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Reset All Settings Confirmation Modal -->
+  <div id="reset-modal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:440px;">
+      <div class="modal-header">
+        <div style="font-weight:800; font-size:1rem;"><span class="ico">↺</span> ยืนยันการคืนค่าเริ่มต้นทั้งหมด</div>
+        <button type="button" id="btn-close-reset" class="btn btn-outline btn-sm"><span class="ico">✕</span></button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size:0.9rem; line-height:1.55; color:var(--text-main);">
+          ต้องการคืนค่าการตั้งค่าทุกขั้นตอน (Step 1–5) กลับไปเป็นค่าเริ่มต้นใช่หรือไม่?
+        </p>
+        <div class="ctrl-hint">รูปภาพที่คุณอัปโหลดไว้จะไม่ถูกลบออก แต่ระบบจะวิเคราะห์กรอบตัดอัตโนมัติใหม่ตามค่าเริ่มต้น</div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-cancel-reset" class="btn btn-outline">ยกเลิก</button>
+        <button type="button" id="btn-confirm-reset" class="btn btn-danger-soft"><span class="ico">↺</span> ยืนยันคืนค่าเริ่มต้น</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Seasonal & Time Care Welcome Modal (40 Unique Auto-Rotating Messages) -->
+  <div id="welcome-modal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:520px;">
+      <div class="modal-header">
+        <div style="font-weight:800; font-size:1rem;"><span class="ico">🐯</span> ข้อความต้อนรับ &amp; ดูแลคุณตามช่วงเวลา-ฤดูกาล</div>
+        <button type="button" id="btn-close-welcome" class="btn btn-outline btn-sm"><span class="ico">✕</span></button>
+      </div>
+      <div class="modal-body">
+        <div id="welcome-context-badges" style="display:flex; flex-wrap:wrap; gap:6px;">
+            <span class="hero-pill">📅 วันศุกร์ที่ 18 ธันวาคม 2569</span>
+            <span class="hero-pill">🌅 ช่วงเช้า (10:39 น.)</span>
+            <span class="hero-pill">🌿 ฤดูหนาว (ลมเย็นสบาย)</span>
+          </div>
+        <div class="sub-box" style="background:var(--bg-soft); border-color:var(--border-soft); padding:15px 16px; gap:10px;">
+          <div id="welcome-emoji-banner" style="font-size:2rem; line-height:1.1;">🌇🌬️</div>
+          <div id="welcome-message-text" style="font-size:0.96rem; font-weight:700; line-height:1.6; color:var(--text-main);">สวัสดีช่วงเช้าครับ! ช่วงช่วงเช้าในฤดูหนาว (ลมเย็นสบาย) บรรยากาศเย็นสบายกำลังดี แนะนำให้ห่มผ้าคลุมไหล่หรือจิบเครื่องดื่มอุ่นๆ เบาๆ แล้วค่อยๆ แต่งสติกเกอร์แบบสบายๆ กันครับ</div>
+          <div id="welcome-care-note" style="font-size:0.84rem; font-weight:600; color:var(--primary); line-height:1.5;">🌸 ความห่วงใย: วันนี้เดินหน้ามาได้ไกลมากแล้ว ขอบคุณตัวเองที่ตั้งใจเสมอครับ</div>
+        </div>
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+          <span id="welcome-variant-label" class="ctrl-hint">รูปแบบที่ 2 / 40 • เปลี่ยนอัตโนมัติทุกครั้งที่เปิดแอป (ไม่ซ้ำ)</span>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-start-from-welcome" class="btn btn-primary"><span class="ico">✨</span> เริ่มทำสติกเกอร์เลย</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- GitHub & GitHub Pages Deploy Modal -->
+  <div id="github-modal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:620px;">
+      <div class="modal-header">
+        <div style="font-weight:800; font-size:1.02rem;"><span class="ico">🐙</span> ไฟล์พร้อมขึ้น GitHub &amp; เปิดเว็บ GitHub Pages</div>
+        <button type="button" id="btn-close-github" class="btn btn-outline btn-sm"><span class="ico">✕</span></button>
+      </div>
+      <div class="modal-body">
+        <div class="sub-box" style="background:var(--bg-soft); border-color:var(--border-soft);">
+          <div style="font-size:0.86rem; font-weight:800; color:var(--primary);">⬇️ ดาวน์โหลดแยกทีละไฟล์สำหรับอัปโหลดขึ้น GitHub โดยตรง (ไม่ต้องแตก ZIP):</div>
+          <div style="display:grid; grid-template-columns:repeat(2, 1fr); gap:7px; margin-top:4px;">
+            <button type="button" class="btn btn-primary btn-sm" data-gh-file="index.html"><span class="ico">📄</span> index.html (ไฟล์หลัก)</button>
+            <button type="button" class="btn btn-outline btn-sm" data-gh-file="README.md"><span class="ico">📘</span> README.md</button>
+            <button type="button" class="btn btn-outline btn-sm" data-gh-file="favicon.svg"><span class="ico">🐯</span> favicon.svg</button>
+            <button type="button" class="btn btn-outline btn-sm" data-gh-file="manifest.webmanifest"><span class="ico">📱</span> manifest.webmanifest</button>
+            <button type="button" class="btn btn-outline btn-sm" data-gh-file=".nojekyll"><span class="ico">⚙️</span> .nojekyll</button>
+            <button type="button" class="btn btn-outline btn-sm" data-gh-file="push_to_github.bat"><span class="ico">🚀</span> push_to_github.bat</button>
+          </div>
+          <div class="ctrl-hint" style="color:var(--text-main); margin-top:2px;">
+            💡 <strong>ทิป:</strong> หากต้องการแบบเร็วที่สุด อัปโหลดแค่ไฟล์ <strong>index.html</strong> ไฟล์เดียวขึ้น GitHub ก็เปิดเว็บ GitHub Pages ได้สมบูรณ์ 100% ทันทีครับ (หรือโหลดครบชุดเป็น ZIP ด้านล่าง)
+          </div>
+        </div>
+
+        <div class="ctrl-col">
+          <span class="ctrl-label">ลิงก์ Repository ของคุณบน GitHub (ใส่หรือไม่ใส่ก็ได้)</span>
+          <input type="text" id="inp-github-repo" class="input" placeholder="เช่น https://github.com/username/zeestickerpro.git">
+          <div class="ctrl-hint">หากใส่ลิงก์ไว้ ระบบจะฝังลิงก์ลงในไฟล์ <strong>push_to_github.bat</strong> และคำสั่ง Git ด้านล่างให้อัตโนมัติ</div>
+        </div>
+
+        <div class="guide-step">
+          <span class="guide-num">1</span>
+          <div><strong>สร้าง Repository ใหม่บน GitHub:</strong> เข้าเว็บ <code>github.com</code> → กด <strong>New</strong> → ตั้งชื่อเช่น <code>zeestickerpro</code> → เลือก <strong>Public</strong> → กด <strong>Create repository</strong></div>
+        </div>
+        <div class="guide-step">
+          <span class="guide-num">2</span>
+          <div><strong>อัปโหลดไฟล์ (แบบง่าย ไม่ต้องลง Git):</strong> กดปุ่มดาวน์โหลดชุดไฟล์ ZIP ด้านล่างแล้วแตกไฟล์ → บนหน้า GitHub กดลิงก์ <strong>uploading an existing file</strong> → ลากไฟล์ทั้งหมดที่แตกไว้มาวาง → กด <strong>Commit changes</strong></div>
+        </div>
+        <div class="guide-step">
+          <span class="guide-num">3</span>
+          <div><strong>เปิดใช้งานเว็บจริงฟรี (GitHub Pages):</strong> ไปที่แท็บ <strong>Settings → Pages</strong> → ช่อง Branch เลือก <strong>main</strong> และ <strong>/ (root)</strong> → กด <strong>Save</strong> รอประมาณ 1 นาที จะได้ลิงก์เว็บส่วนตัว <code>https://ชื่อผู้ใช้.github.io/zeestickerpro/</code></div>
+        </div>
+
+        <div class="sub-box">
+          <div class="ctrl-row">
+            <span style="font-size:0.82rem; font-weight:800;">💻 คำสั่ง Git สำหรับคนใช้ Terminal / PowerShell</span>
+            <button type="button" id="btn-copy-git-cmd" class="btn btn-soft btn-xs"><span class="ico">📋</span> คัดลอกคำสั่ง</button>
+          </div>
+          <pre id="github-cmd-preview" style="font-size:0.76rem; line-height:1.45; overflow-x:auto; background:var(--bg-surface); padding:9px 11px; border-radius:10px; border:1px solid var(--border); color:var(--text-main); white-space:pre-wrap;">git init
+git add .
+git commit -m "Deploy zeestickerPro v3.14"
+git branch -M main
+git remote add origin https://github.com/USERNAME/zeestickerpro.git
+git push -u origin main</pre>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-cancel-github" class="btn btn-outline">ปิด</button>
+        <button type="button" id="btn-download-github-zip" class="btn btn-primary"><span class="ico">📦</span> ดาวน์โหลดชุดไฟล์ขึ้น GitHub (.zip)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Version Review & Changelog Notification Modal -->
+  <div id="version-review-modal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:600px;">
+      <div class="modal-header">
+        <div id="version-review-title" style="font-weight:800; font-size:1.05rem;">🔔 แจ้งเตือนอัปเดต &amp; สรุปผลการทบทวนระบบ (v3.14)</div>
+        <button type="button" id="btn-close-version-review" class="btn btn-outline btn-sm"><span class="ico">✕</span></button>
+      </div>
+      <div class="modal-body" id="version-review-body">
+          <div class="sub-box" style="border-color: var(--primary); background: var(--bg-soft);">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+              <strong style="font-size:0.96rem; color:var(--primary);">🏷️ zeestickerPro v3.14</strong>
+              <span class="val-pill">อัปเดตล่าสุด (ไฟล์สำหรับ GitHub โหลดแยกได้ทันที + พร้อมรันไฟล์เดียว)</span>
+            </div>
+            <div style="font-size:0.84rem; font-weight:700; margin-top:2px;">✨ รายการอัปเดตและฟีเจอร์:</div>
+            <ul style="padding-left:18px; font-size:0.83rem; line-height:1.5; display:flex; flex-direction:column; gap:3px;">
+              <li>ฝังไอคอนหัวเสือแบบ Data-URI และ Meta Description ลงใน  ของไฟล์หลัก ทำให้สามารถนำไฟล์เดียวเปลี่ยนชื่อเป็น index.html อัปขึ้น GitHub Pages แล้วใช้งานได้ครบ 100% ทันที</li><li>เพิ่มปุ่มดาวน์โหลดแยกทีละไฟล์ในหน้าต่าง "🐙 ขึ้น GitHub" ครบทั้ง 6 ไฟล์ (index.html, README.md, favicon.svg, manifest.webmanifest, .nojekyll, push_to_github.bat) สำหรับลากวางบนเว็บ GitHub โดยไม่ต้องแตก ZIP</li><li>ยังคงปุ่มดาวน์โหลดรวมชุด zeestickerPro-v3.14-GitHub-Pages.zip ไว้ครบถ้วน</li>
+            </ul>
+            <div style="font-size:0.84rem; font-weight:700; margin-top:4px; color:var(--accent);">🛡️ สรุปผลการทบทวนและแก้ไขข้อผิดพลาด:</div>
+            <ul style="padding-left:18px; font-size:0.82rem; color:var(--text-muted); line-height:1.48; display:flex; flex-direction:column; gap:3px;">
+              <li>เปลี่ยนชื่อสคริปต์แบตช์จากชื่อภาษาไทยเป็น push_to_github.bat (ASCII 100%) เพื่อป้องกันปัญหา Windows Explorer หรือเครื่องมือแตกไฟล์บางตัวแปลงชื่อไฟล์ภาษาไทยผิดเพี้ยนเวลาสั่งรันบน Command Prompt</li><li>ปรับปรุงฟังก์ชัน buildGitHubIndexHtml() ให้สลับ <link rel="icon"> เดิมไปชี้ที่ favicon.svg อัตโนมัติเมื่อแพ็กชุดไฟล์หลายไฟล์ขึ้น GitHub เพื่อไม่ให้เกิดแท็ก icon ซ้ำซ้อน</li>
+            </ul>
+          </div>
+        
+          <div class="sub-box" style="">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+              <strong style="font-size:0.96rem; color:var(--primary);">🏷️ zeestickerPro v3.13</strong>
+              <span class="val-pill">เวอร์ชันก่อนหน้า (แก้ไขหน้าต่างขึ้น GitHub &amp; กู้คืน Modal ครบทุกชุด)</span>
+            </div>
+            <div style="font-size:0.84rem; font-weight:700; margin-top:2px;">✨ รายการอัปเดตและฟีเจอร์:</div>
+            <ul style="padding-left:18px; font-size:0.83rem; line-height:1.5; display:flex; flex-direction:column; gap:3px;">
+              <li>เพิ่มปุ่ม "🐙 ขึ้น GitHub" สำหรับดาวน์โหลดชุดไฟล์พร้อมนำขึ้น GitHub และเปิดเว็บฟรีบน GitHub Pages ได้ทันทีในคลิกเดียว</li><li>สร้างไฟล์ครบชุดอัตโนมัติใน ZIP: index.html (พร้อม Favicon &amp; PWA Manifest), README.md ภาษาไทย, favicon.svg, manifest.webmanifest, .nojekyll และสคริปต์ อัปขึ้น_GitHub.bat</li><li>รองรับการกรอกลิงก์ GitHub Repository เพื่อสร้างคำสั่ง Git และฝังลงไฟล์ .bat พร้อมปุ่มคัดลอกคำสั่งได้ทันที</li>
+            </ul>
+            <div style="font-size:0.84rem; font-weight:700; margin-top:4px; color:var(--accent);">🛡️ สรุปผลการทบทวนและแก้ไขข้อผิดพลาด:</div>
+            <ul style="padding-left:18px; font-size:0.82rem; color:var(--text-muted); line-height:1.48; display:flex; flex-direction:column; gap:3px;">
+              <li>ตรวจพบและแก้ไขปัญหาใน buildCleanSelfHtml(): สั่งซ่อนหน้าต่าง Modal ทั้งหมด (.modal-backdrop) และลบคลาสสถานะชั่วคราว (#busy-bar.active, .drag-over-workspace) ก่อนส่งออก เพื่อให้ไฟล์ index.html ที่อัปขึ้น GitHub หรือไฟล์ .html ที่บันทึกใหม่เริ่มต้นสะอาดสมบูรณ์ 100%</li><li>ตรวจสอบความเข้ากันได้ของโค้ด JavaScript ในแพ็กเกจ GitHub Pages และ Chrome Extension MV3 ให้ปลอดข้อผิดพลาดด้าน HTML Parser และ CSP</li>
+            </ul>
+          </div>
+        
+          <div class="sub-box" style="">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+              <strong style="font-size:0.96rem; color:var(--primary);">🏷️ zeestickerPro v3.11</strong>
+              <span class="val-pill">เวอร์ชันก่อนหน้า (Memory Optimization Engine — ประหยัด RAM สูงสุด)</span>
+            </div>
+            <div style="font-size:0.84rem; font-weight:700; margin-top:2px;">✨ รายการอัปเดตและฟีเจอร์:</div>
+            <ul style="padding-left:18px; font-size:0.83rem; line-height:1.5; display:flex; flex-direction:column; gap:3px;">
+              <li>เปลี่ยนระบบจัดเก็บสติกเกอร์เป็น Blob-First (เก็บ PNG Blob ขนาดเล็กแทน Canvas ดิบที่กินแรมสูง) ช่วยลดการใช้ RAM ลงถึง ~90–95% เมื่อแยกสติกเกอร์หลายสิบชิ้น</li><li>เพิ่มฟังก์ชันคืนหน่วยความจำ GPU/RAM ทันที (disposeCanvas) ให้กับ Canvas ชั่วคราวทั้งหมดในขั้นตอนลบพื้นหลัง, วาดขอบ, ย่อขยายภาพ, แผ่น Sheet และส่งออก ZIP</li><li>ปรับความละเอียดภาพต้นฉบับขนาดยักษ์อัตโนมัติตามโหมดหน่วยความจำ (1600px / 2048px / 3072px) ตั้งค่าได้ใน ⚙️ ตั้งค่า UI ข้อ 8</li><li>เพิ่มแถบแสดงสถานะ RAM แคช + ปุ่ม 🧹 คืน RAM สำหรับล้างแคชพื้นหลังและประวัติย้อนกลับโดยไม่ลบสติกเกอร์ และคืนหน่วยความจำแคนวาสของแท็บที่ไม่ได้เปิดอยู่โดยอัตโนมัติ</li><li>ใช้ createImageBitmap พร้อมสั่ง .close() ทันทีในหน้าจัดแผ่น Sticker Sheet และส่งออก ZIP แบบ Async เพื่อไม่ให้เธรดหลักค้างและลด Peak RAM</li>
+            </ul>
+            <div style="font-size:0.84rem; font-weight:700; margin-top:4px; color:var(--accent);">🛡️ สรุปผลการทบทวนและแก้ไขข้อผิดพลาด:</div>
+            <ul style="padding-left:18px; font-size:0.82rem; color:var(--text-muted); line-height:1.48; display:flex; flex-direction:column; gap:3px;">
+              <li>ตรวจพบและซ่อมแซมฟังก์ชัน renderSingleSticker() และ formatOutputFileName() ที่ขาดช่วงในรอบอัปเดต v3.10 ให้กลับมาทำงานสมบูรณ์ 100% ครบทุกโหมดขนาดและเอฟเฟกต์ผิว</li><li>ลบฟังก์ชัน init() ที่ประกาศซ้ำซ้อนออก และตรวจสอบการเรียก URL.revokeObjectURL() ครบทั้งตอนลบรายชิ้น ลบไฟล์ต้นฉบับ ล้างทั้งหมด และตอนปิดแท็บ (pagehide)</li>
+            </ul>
+          </div>
+        
+          <div class="sub-box" style="">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+              <strong style="font-size:0.96rem; color:var(--primary);">🏷️ zeestickerPro v3.10</strong>
+              <span class="val-pill">เวอร์ชันก่อนหน้า (Smooth Performance Engine)</span>
+            </div>
+            <div style="font-size:0.84rem; font-weight:700; margin-top:2px;">✨ รายการอัปเดตและฟีเจอร์:</div>
+            <ul style="padding-left:18px; font-size:0.83rem; line-height:1.5; display:flex; flex-direction:column; gap:3px;">
+              <li>เพิ่มระบบ Debounce + Chunked Async Render แบ่งจังหวะคืนเฟรมให้เบราว์เซอร์, แคชพื้นหลังที่ลบแล้ว และอัปเดต DOM แบบเฉพาะจุด (Fast-Path)</li>
+            </ul>
+            <div style="font-size:0.84rem; font-weight:700; margin-top:4px; color:var(--accent);">🛡️ สรุปผลการทบทวนและแก้ไขข้อผิดพลาด:</div>
+            <ul style="padding-left:18px; font-size:0.82rem; color:var(--text-muted); line-height:1.48; display:flex; flex-direction:column; gap:3px;">
+              <li>รองรับ Chrome Extension Manifest V3 CSP สมบูรณ์ 100% โดยแยกไฟล์ app.js และ styles.css อัตโนมัติ</li>
+            </ul>
+          </div>
+        </div>
+      <div class="modal-footer" style="justify-content:space-between; align-items:center;">
+        <span style="font-size:0.78rem; color:var(--text-muted);">📌 ข้อกำหนด: ทบทวนและแจ้งเตือนสรุปทุกครั้งที่มีการอัปเดตเวอร์ชัน</span>
+        <button type="button" id="btn-ack-version-review" class="btn btn-primary"><span class="ico">✓</span> รับทราบและเริ่มใช้งาน</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-wrap" class="toast-wrap"></div>
+
+  <script src="app.js"></script>
+
+</body></html>
